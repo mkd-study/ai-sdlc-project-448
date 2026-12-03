@@ -439,9 +439,25 @@ it.each(["user", "group"] as const)(
     ]);
     const file = result.current.exportJson();
     act(() => {
-      result.current.importJson(file);
+      result.current.removePermission(first.id);
     });
-    expect(result.current.config.permissions.at(-1)).toEqual(second);
+    act(() => {
+      result.current.removePermission(second.id);
+    });
+    expect(result.current.config.permissions).toEqual(seedConfig.permissions);
+    act(() => {
+      expect(result.current.importJson(file)).toEqual({ ok: true, preservedRevocations: 0 });
+    });
+    expect(result.current.config.permissions).toEqual([
+      ...seedConfig.permissions,
+      { ...first, revokedAt: new Date("2026-03-06T00:00").toISOString() },
+      second,
+    ]);
+    expect(result.current.checkAccess("anna", "repository")?.sources).toEqual([
+      type === "user"
+        ? { kind: "direct", permissionId: second.id }
+        : { kind: "group", permissionId: second.id, groupId: "accounting" },
+    ]);
     act(() => {
       result.current.removePermission(second.id);
     });
@@ -458,6 +474,61 @@ it.each(["user", "group"] as const)(
     expect(result.current.checkAccess("anna", "repository")?.granted).toBe(true);
   },
 );
+
+it("старый экспорт v4 сохраняет идентичность и будущий отзыв после изменения интервала", () => {
+  const { result } = renderHook(() => useSimulator());
+  const period = {
+    startsAt: new Date("2026-03-01T10:00").toISOString(),
+    expiresAt: new Date("2026-03-30T18:00").toISOString(),
+  };
+  const changedPeriod = {
+    startsAt: new Date("2026-03-02T10:00").toISOString(),
+    expiresAt: new Date("2026-03-20T18:00").toISOString(),
+  };
+  const revokedAt = new Date("2026-03-10T14:00").toISOString();
+  act(() => {
+    result.current.setEvaluationTime("2026-03-05T11:00");
+  });
+  act(() => {
+    expect(
+      result.current.grantPermission({ type: "user", id: "anna" }, "repository", period).status,
+    ).toBe("changed");
+  });
+  const issued = result.current.config.permissions.at(-1)!;
+  const file = result.current.exportJson();
+  expect(JSON.parse(file)).toMatchObject({ version: 4 });
+  act(() => {
+    expect(result.current.revokePermission(issued.id, "2026-03-10T14:00").status).toBe("changed");
+  });
+  act(() => {
+    expect(result.current.changePermissionPeriod(issued.id, changedPeriod).status).toBe("changed");
+  });
+  expect(result.current.config.permissions.at(-1)).toEqual({
+    ...issued,
+    ...changedPeriod,
+    revokedAt,
+  });
+  act(() => {
+    expect(result.current.importJson(file)).toEqual({ ok: true, preservedRevocations: 1 });
+  });
+  expect(result.current.config.permissions).toEqual([
+    ...seedConfig.permissions,
+    { ...issued, revokedAt },
+  ]);
+  act(() => {
+    result.current.setEvaluationTime("2026-03-10T13:59");
+  });
+  expect(result.current.checkAccess("anna", "repository")?.sources).toEqual([
+    { kind: "direct", permissionId: issued.id },
+  ]);
+  act(() => {
+    result.current.setEvaluationTime("2026-03-10T14:00");
+  });
+  expect(result.current.checkAccess("anna", "repository")).toMatchObject({
+    granted: false,
+    sources: [],
+  });
+});
 
 it("узнаёт старый v3 после отзыва и перезагрузки, игнорируя чужую память в файле", () => {
   const old = JSON.stringify({

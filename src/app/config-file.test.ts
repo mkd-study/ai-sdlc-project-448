@@ -17,6 +17,21 @@ const parseWith = (change: (file: Record<string, any>) => void) => {
 const errorsOf = (result: ReturnType<typeof parseConfigFile>) => (result.ok ? [] : result.errors);
 
 describe("экспорт и импорт конфигурации", () => {
+  it("сохраняет обе выдачи v4 одному субъекту на один сервис с разными идентификаторами", () => {
+    const config = {
+      ...seedConfig,
+      permissions: [
+        { ...seedConfig.permissions[0], id: "first", issuanceId: "new:first" },
+        { ...seedConfig.permissions[0], id: "second", issuanceId: "new:second" },
+      ],
+    };
+
+    expect(parseConfigFile(JSON.stringify({ version: 4, ...config }))).toEqual({
+      ok: true,
+      config,
+    });
+  });
+
   it.each([
     { version: 1, parse: parseV1 },
     { version: 2, parse: parseV2 },
