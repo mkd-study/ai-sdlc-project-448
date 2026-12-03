@@ -1,9 +1,15 @@
 import { useState } from "react";
 import { calculateAccess, permissionStatus } from "../domain/access";
 import type { AccessResult, PermissionStatus } from "../domain/access";
-import type { Config, PermissionPeriod, Subject } from "../domain/model";
+import type { Config, Permission, PermissionPeriod, Subject } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import { addPermission, removePermission, updatePermissionPeriod } from "./permissions";
+import {
+  addPermission,
+  permissionEditError,
+  removePermission,
+  revokePermission,
+  updatePermissionPeriod,
+} from "./permissions";
 import { loadConfig, saveConfig } from "./storage";
 import { currentLocalDateTime, parseLocalDateTime } from "./date-time";
 
@@ -32,9 +38,11 @@ export type Simulator = {
   setEvaluationTime: (value: string) => void;
   checkAccess: (userId: string, serviceId: string) => AccessResult | null;
   statusOf: (period: PermissionPeriod) => PermissionStatus | null;
+  editErrorOf: (permission: Permission) => string | null;
   grantPermission: (subject: Subject, serviceId: string, period?: PermissionPeriod) => GrantResult;
   changePermissionPeriod: (permissionId: string, period: PermissionPeriod) => UpdateResult;
-  revokePermission: (permissionId: string) => void;
+  removePermission: (permissionId: string) => void;
+  revokePermission: (permissionId: string, revokedAt: string) => GrantResult;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
   /** Проверяет файл целиком. При ошибке конфигурация не меняется, при успехе заменяется и сохраняется. */
@@ -58,6 +66,7 @@ export const useSimulator = (): Simulator => {
     evaluationTime,
     setEvaluationTime,
     statusOf: (period) => (at ? permissionStatus(period, at) : null),
+    editErrorOf: (permission) => permissionEditError(permission, at),
     checkAccess: (userId, serviceId) =>
       at ? calculateAccess(config, { userId, serviceId, at }) : null,
     grantPermission: (subject, serviceId, period) => {
@@ -66,11 +75,19 @@ export const useSimulator = (): Simulator => {
       return result;
     },
     changePermissionPeriod: (permissionId, period) => {
-      const result = updatePermissionPeriod(config, permissionId, period);
+      const result = updatePermissionPeriod(config, permissionId, period, at);
       if (result.status === "changed") replace(result.config);
       return result;
     },
-    revokePermission: (permissionId) => replace(removePermission(config, permissionId)),
+    removePermission: (permissionId) => replace(removePermission(config, permissionId)),
+    revokePermission: (permissionId, revokedAt) => {
+      const instant = parseLocalDateTime(revokedAt === "" ? evaluationTime : revokedAt);
+      if (!instant)
+        return { status: "invalid", error: "Укажите корректный момент отзыва или проверки" };
+      const result = revokePermission(config, permissionId, instant.toISOString());
+      if (result.status === "changed") replace(result.config);
+      return result;
+    },
     exportJson: () => exportConfig(config),
     importJson: (text) => {
       const result = parseConfigFile(text);

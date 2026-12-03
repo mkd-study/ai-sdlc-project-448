@@ -1,5 +1,5 @@
-import type { Config, PermissionPeriod, Subject } from "../domain/model";
-import { parsePermissionPeriod } from "../domain/permission-period";
+import type { Config, Permission, PermissionPeriod, Subject } from "../domain/model";
+import { parseInstant, parsePermissionPeriod } from "../domain/permission-period";
 
 export type PermissionChange = { config: Config } & (
   | { status: "changed" | "unchanged" | "exists" | "missing" }
@@ -54,16 +54,32 @@ export const addPermission = (
   };
 };
 
-/** Меняет только срок выбранного разрешения. */
+/** Причина, по которой нельзя редактировать срок на выбранный момент. */
+export const permissionEditError = (permission: Permission, at: Date | null): string | null => {
+  if (!at || !Number.isFinite(at.getTime()))
+    return "Укажите корректный момент проверки для изменения срока";
+  if (permission.revokedAt !== undefined && at.getTime() >= Date.parse(permission.revokedAt)) {
+    return "На выбранный момент разрешение отозвано. Для изменения срока выберите момент до отзыва";
+  }
+  return null;
+};
+
+/** Меняет только срок выбранного разрешения, сохраняя отзыв. */
 export const updatePermissionPeriod = (
   config: Config,
   permissionId: string,
   period: PermissionPeriod,
+  at: Date | null,
 ): PermissionChange => {
   const selected = config.permissions.find(({ id }) => id === permissionId);
   if (!selected) return { config, status: "missing" };
+  const editError = permissionEditError(selected, at);
+  if (editError) return { config, status: "invalid", error: editError };
   const checked = parsePermissionPeriod(period);
   if (!checked.ok) return { config, status: "invalid", error: checked.error };
+  if (selected.revokedAt !== undefined && checked.period.startsAt === undefined) {
+    return { config, status: "invalid", error: "Разрешение с отзывом нельзя сделать бессрочным" };
+  }
   const exists = config.permissions.some(
     (permission) =>
       permission.id !== permissionId &&
@@ -74,18 +90,57 @@ export const updatePermissionPeriod = (
   if (exists) return { config, status: "exists" };
   if (samePeriod(selected, checked.period)) return { config, status: "unchanged" };
   const { id, subject, serviceId } = selected;
+  const updated: Permission =
+    checked.period.startsAt === undefined
+      ? { id, subject, serviceId }
+      : {
+          id,
+          subject,
+          serviceId,
+          ...checked.period,
+          ...(selected.revokedAt === undefined ? {} : { revokedAt: selected.revokedAt }),
+        };
   return {
     status: "changed",
     config: {
       ...config,
       permissions: config.permissions.map((permission) =>
-        permission.id === permissionId ? { id, subject, serviceId, ...checked.period } : permission,
+        permission.id === permissionId ? updated : permission,
       ),
     },
   };
 };
 
-/** Снимает ровно одно разрешение по идентификатору. Остальные источники доступа не трогает. */
+/** Записывает однократный отзыв, сохраняя исходный срок и остальные разрешения. */
+export const revokePermission = (
+  config: Config,
+  permissionId: string,
+  revokedAt: string,
+): PermissionChange => {
+  const selected = config.permissions.find(({ id }) => id === permissionId);
+  if (!selected) return { config, status: "missing" };
+  if (selected.startsAt === undefined) {
+    return { config, status: "invalid", error: "Отозвать можно только временное разрешение" };
+  }
+  if (selected.revokedAt !== undefined) {
+    return { config, status: "invalid", error: "Разрешение уже отозвано" };
+  }
+  const instant = parseInstant(revokedAt);
+  if (!instant) return { config, status: "invalid", error: "Укажите корректный момент отзыва" };
+  return {
+    status: "changed",
+    config: {
+      ...config,
+      permissions: config.permissions.map((permission) =>
+        permission.id === permissionId
+          ? { ...selected, revokedAt: instant.toISOString() }
+          : permission,
+      ),
+    },
+  };
+};
+
+/** Удаляет ровно одно разрешение по идентификатору. Остальные источники доступа не трогает. */
 export const removePermission = (config: Config, permissionId: string): Config => ({
   ...config,
   permissions: config.permissions.filter(({ id }) => id !== permissionId),

@@ -27,6 +27,109 @@ const config: Config = {
 const at = new Date("2026-10-06T12:00:00Z");
 
 describe("calculateAccess", () => {
+  it("отзыв сохраняет независимые источники и порядок, а возврат в прошлое восстанавливает источник", () => {
+    const period = { startsAt: "2026-03-01T00:00:00Z", expiresAt: "2026-03-15T00:00:00Z" };
+    const timed: Config = {
+      ...config,
+      permissions: [
+        { id: "g", subject: { type: "group", id: "support" }, serviceId: "mail", ...period },
+        { id: "d1", subject: { type: "user", id: "anna" }, serviceId: "mail", ...period },
+        {
+          id: "d2",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+          ...period,
+          expiresAt: "2026-03-16T00:00:00Z",
+        },
+        { id: "permanent", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+      ],
+    };
+    const query = { userId: "anna", serviceId: "mail", at: new Date("2026-03-06T00:00:00Z") };
+    const expected = [
+      { kind: "direct", permissionId: "d1" },
+      { kind: "direct", permissionId: "d2" },
+      { kind: "direct", permissionId: "permanent" },
+      { kind: "group", permissionId: "g", groupId: "support" },
+    ];
+    for (const revokedId of ["d1", "g"]) {
+      const revoked: Config = {
+        ...timed,
+        permissions: timed.permissions.map((permission) =>
+          permission.id === revokedId && permission.startsAt !== undefined
+            ? { ...permission, revokedAt: "2026-03-06T00:00:00Z" }
+            : permission,
+        ),
+      };
+      const before = structuredClone(revoked);
+      expect(calculateAccess(revoked, query)).toEqual({
+        granted: true,
+        sources: expected.filter(({ permissionId }) => permissionId !== revokedId),
+      });
+      expect(calculateAccess(revoked, query)).toEqual(calculateAccess(revoked, query));
+      expect(
+        calculateAccess(revoked, { ...query, at: new Date("2026-03-05T23:59:59Z") }).sources,
+      ).toEqual(expected);
+      expect(revoked).toEqual(before);
+      expect(query.at.toISOString()).toBe("2026-03-06T00:00:00.000Z");
+      const onlyRevoked = {
+        ...revoked,
+        permissions: revoked.permissions.filter(({ id }) => id === revokedId),
+      };
+      expect(calculateAccess(onlyRevoked, query)).toEqual({ granted: false, sources: [] });
+    }
+  });
+
+  it.each([
+    ["2026-02-28T00:00:00Z", false, false, "revoked"],
+    ["2026-03-01T09:00:00Z", false, false, "revoked"],
+    ["2026-03-15T09:00:00Z", true, false, "revoked"],
+    ["2026-03-20T00:00:00Z", true, false, "expired"],
+  ] as const)("отзыв %s не расширяет исходный интервал", (revokedAt, inside, end, status) => {
+    const permission = {
+      ...config.permissions[0],
+      startsAt: "2026-03-01T09:00:00Z",
+      expiresAt: "2026-03-15T09:00:00Z",
+      revokedAt,
+    };
+    const timed = { ...config, permissions: [permission] };
+    for (const [instant, granted] of [
+      ["2026-02-27T00:00:00Z", false],
+      ["2026-03-01T09:00:00Z", inside],
+      ["2026-03-10T00:00:00Z", inside],
+      ["2026-03-15T09:00:00Z", end],
+      ["2026-03-21T00:00:00Z", false],
+    ] as const) {
+      expect(
+        calculateAccess(timed, { userId: "boris", serviceId: "ledger", at: new Date(instant) })
+          .granted,
+      ).toBe(granted);
+    }
+    expect(permissionStatus(permission, new Date("2026-03-15T09:00:00Z"))).toBe(status);
+  });
+
+  it("прекращает действие ровно в момент отзыва, сохраняя прежний интервал", () => {
+    const permission = {
+      ...config.permissions[0],
+      startsAt: "2026-03-01T09:00:00Z",
+      expiresAt: "2026-03-15T09:00:00Z",
+      revokedAt: "2026-03-06T00:00:00Z",
+    };
+    const timed = { ...config, permissions: [permission] };
+    for (const [instant, granted, status] of [
+      ["2026-03-05T23:59:59.999Z", true, "active"],
+      ["2026-03-06T00:00:00Z", false, "revoked"],
+      ["2026-03-20T00:00:00Z", false, "revoked"],
+    ] as const) {
+      const query = { userId: "boris", serviceId: "ledger", at: new Date(instant) };
+      expect(calculateAccess(timed, query)).toEqual({
+        granted,
+        sources: granted ? [{ kind: "direct", permissionId: "p1" }] : [],
+      });
+      expect(permissionStatus(permission, query.at)).toBe(status);
+    }
+    expect(permission.expiresAt).toBe("2026-03-15T09:00:00Z");
+  });
+
   it("повторяет расчёт без изменения конфигурации и запроса с моментом времени", () => {
     const timed: Config = {
       ...structuredClone(config),

@@ -27,7 +27,7 @@ describe("хранение конфигурации в браузере", () => 
     expect(loadConfig(storage)).toEqual(seedConfig);
   });
 
-  it("читает v1 без записи и сохраняет истёкший срок в v2", () => {
+  it("читает v1 без записи и сохраняет истёкший срок в v3", () => {
     const previous = JSON.stringify({ version: 1, ...seedConfig });
     storage.setItem(STORAGE_KEY, previous);
     expect(loadConfig(storage)).toEqual(seedConfig);
@@ -44,8 +44,31 @@ describe("хранение конфигурации в браузере", () => 
       ],
     };
     saveConfig(storage, timed);
-    expect(JSON.parse(storage.getItem(STORAGE_KEY)!).version).toBe(2);
+    expect(JSON.parse(storage.getItem(STORAGE_KEY)!).version).toBe(3);
     expect(loadConfig(storage)).toEqual(timed);
+  });
+
+  it("загружает v2 без записи и восстанавливает отзыв из нового сохранения v3", () => {
+    const permission = {
+      ...seedConfig.permissions[0],
+      startsAt: "2026-03-01T00:00:00.000Z",
+      expiresAt: "2026-03-15T00:00:00.000Z",
+    };
+    const timed = { ...seedConfig, permissions: [permission, ...seedConfig.permissions.slice(1)] };
+    const previous = JSON.stringify({ version: 2, ...timed });
+    storage.setItem(STORAGE_KEY, previous);
+    expect(loadConfig(storage)).toEqual(timed);
+    expect(storage.getItem(STORAGE_KEY)).toBe(previous);
+    const revoked = {
+      ...timed,
+      permissions: [
+        { ...permission, revokedAt: "2026-03-06T00:00:12.345Z" },
+        ...timed.permissions.slice(1),
+      ],
+    };
+    saveConfig(storage, revoked);
+    expect(JSON.parse(storage.getItem(STORAGE_KEY)!).version).toBe(3);
+    expect(loadConfig(storage)).toEqual(revoked);
   });
 
   it("не выбрасывает исключения при недоступном хранилище", () => {

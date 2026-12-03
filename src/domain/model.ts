@@ -10,7 +10,10 @@ export type PermissionPeriod =
   | { startsAt?: undefined; expiresAt?: undefined }
   | { startsAt: string; expiresAt: string };
 
-export type Permission = { id: string; subject: Subject; serviceId: string } & PermissionPeriod;
+export type Permission = { id: string; subject: Subject; serviceId: string } & (
+  | { startsAt?: undefined; expiresAt?: undefined; revokedAt?: undefined }
+  | { startsAt: string; expiresAt: string; revokedAt?: string }
+);
 
 export type Config = {
   users: User[];

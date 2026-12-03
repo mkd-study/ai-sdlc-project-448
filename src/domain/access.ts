@@ -1,8 +1,13 @@
 import type { Config, PermissionPeriod } from "./model";
 
-export type PermissionStatus = "permanent" | "scheduled" | "active" | "expired";
+export type PermissionStatus = "permanent" | "scheduled" | "active" | "expired" | "revoked";
 
-export const permissionStatus = (period: PermissionPeriod, at: Date): PermissionStatus => {
+export const permissionStatus = (
+  period: PermissionPeriod & { revokedAt?: string },
+  at: Date,
+): PermissionStatus => {
+  if (period.revokedAt !== undefined && at.getTime() >= Date.parse(period.revokedAt))
+    return "revoked";
   if (period.startsAt === undefined) return "permanent";
   if (at.getTime() < Date.parse(period.startsAt)) return "scheduled";
   if (at.getTime() >= Date.parse(period.expiresAt)) return "expired";

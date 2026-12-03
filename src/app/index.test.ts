@@ -13,6 +13,107 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("операции симулятора", () => {
+  it("проверяет актуальный момент при сохранении срока и разрешает возврат до отзыва", () => {
+    const { result } = renderHook(() => useSimulator());
+    const period = { startsAt: "2026-03-01T00:00:00Z", expiresAt: "2026-03-15T00:00:00Z" };
+    act(() => {
+      result.current.changePermissionPeriod("p1", period);
+    });
+    act(() => {
+      result.current.revokePermission("p1", "2026-03-06T00:00");
+    });
+    const saved = localStorage.getItem(STORAGE_KEY);
+    const next = { ...period, expiresAt: "2026-03-20T00:00:00Z" };
+    for (const at of ["2026-03-06T00:00", "2026-03-07T00:00", "", "ошибка"]) {
+      act(() => {
+        result.current.setEvaluationTime(at);
+      });
+      act(() => {
+        expect(result.current.changePermissionPeriod("p1", next).status).toBe("invalid");
+      });
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+      expect(result.current.editErrorOf(result.current.config.permissions[0])).toBeTruthy();
+    }
+    act(() => {
+      result.current.setEvaluationTime("2026-03-05T23:59");
+    });
+    expect(result.current.editErrorOf(result.current.config.permissions[0])).toBeNull();
+    act(() => {
+      expect(result.current.changePermissionPeriod("p1", next).status).toBe("changed");
+    });
+    expect(result.current.config.permissions[0].revokedAt).toBe(
+      new Date("2026-03-06T00:00").toISOString(),
+    );
+  });
+  it("ошибочный отзыв не сохраняет данные, а явная дата не зависит от времени проверки", () => {
+    const { result } = renderHook(() => useSimulator());
+    act(() => {
+      result.current.changePermissionPeriod("p1", {
+        startsAt: "2026-03-01T00:00:00Z",
+        expiresAt: "2026-03-15T00:00:00Z",
+      });
+    });
+    const previous = result.current.config;
+    const saved = localStorage.getItem(STORAGE_KEY);
+    for (const evaluationTime of ["", "ошибка"]) {
+      act(() => {
+        result.current.setEvaluationTime(evaluationTime);
+      });
+      act(() => {
+        expect(result.current.revokePermission("p1", "2026-02-30T09:00").status).toBe("invalid");
+        expect(result.current.revokePermission("p1", "").status).toBe("invalid");
+      });
+      expect(result.current.config).toEqual(previous);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    }
+    act(() => {
+      result.current.setEvaluationTime("2026-03-06T00:00");
+    });
+    act(() => {
+      expect(result.current.revokePermission("p1", "2026-02-30T09:00").status).toBe("invalid");
+    });
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    act(() => {
+      result.current.setEvaluationTime("");
+    });
+    act(() => {
+      expect(result.current.revokePermission("p1", "2026-03-07T09:00").status).toBe("changed");
+    });
+    expect(result.current.config.permissions[0].revokedAt).toBe(
+      new Date("2026-03-07T09:00").toISOString(),
+    );
+    expect(result.current.checkAccess("anna", "ledger")).toBeNull();
+    const revoked = localStorage.getItem(STORAGE_KEY);
+    act(() => {
+      expect(result.current.revokePermission("p1", "2026-03-08T09:00").status).toBe("invalid");
+    });
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(revoked);
+  });
+  it("отзывает по последнему времени расчёта, сохраняет запись и отдельно удаляет её", () => {
+    const { result } = renderHook(() => useSimulator());
+    act(() => {
+      result.current.changePermissionPeriod("p1", {
+        startsAt: "2026-03-01T00:00:00Z",
+        expiresAt: "2026-03-15T00:00:00Z",
+      });
+    });
+    act(() => {
+      result.current.setEvaluationTime("2026-03-06T00:00");
+    });
+    act(() => {
+      expect(result.current.revokePermission("p1", "").status).toBe("changed");
+    });
+    expect(result.current.config.permissions[0].revokedAt).toBe(
+      new Date("2026-03-06T00:00").toISOString(),
+    );
+    expect(result.current.config.permissions).toHaveLength(5);
+    expect(JSON.parse(result.current.exportJson()).version).toBe(3);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(result.current.exportJson());
+    act(() => {
+      result.current.removePermission("p1");
+    });
+    expect(result.current.config.permissions.map(({ id }) => id)).toEqual(["p2", "p3", "p4", "p5"]);
+  });
   it("сохраняет только успешные изменения и оставляет независимый доступ", () => {
     const { result } = renderHook(() => useSimulator());
     const period = { startsAt: "2026-03-01T09:00:00Z", expiresAt: "2026-03-15T09:00:00Z" };
@@ -41,7 +142,7 @@ describe("операции симулятора", () => {
     });
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
     act(() => {
-      result.current.revokePermission("p1");
+      result.current.removePermission("p1");
     });
     expect(result.current.checkAccess("anna", "ledger")?.granted).toBe(true);
   });

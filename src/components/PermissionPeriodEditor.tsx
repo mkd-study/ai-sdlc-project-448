@@ -5,11 +5,12 @@ import type { Permission, PermissionPeriod, UpdateResult } from "../app";
 
 type Props = {
   permission: Permission;
+  blockedReason: string | null;
   onSave: (permissionId: string, period: PermissionPeriod) => UpdateResult;
   onClose: () => void;
 };
 
-export const PermissionPeriodEditor = ({ permission, onSave, onClose }: Props) => {
+export const PermissionPeriodEditor = ({ permission, blockedReason, onSave, onClose }: Props) => {
   const [startsAt, setStartsAt] = useState(() =>
     permission.startsAt ? formatLocalDateTime(new Date(permission.startsAt)) : "",
   );
@@ -42,7 +43,11 @@ export const PermissionPeriodEditor = ({ permission, onSave, onClose }: Props) =
     <Paper withBorder p="sm" data-testid="permission-editor">
       <Stack gap="sm">
         <Text size="sm">
-          Изменение срока. Оба поля пусты — бессрочно. Часовой пояс: {browserTimeZone()}
+          Изменение срока.{" "}
+          {permission.revokedAt === undefined
+            ? "Оба поля пусты — бессрочно."
+            : "Момент отзыва сохраняется; обе границы обязательны."}{" "}
+          Часовой пояс: {browserTimeZone()}
         </Text>
         <Group grow align="flex-start">
           <TextInput
@@ -60,13 +65,15 @@ export const PermissionPeriodEditor = ({ permission, onSave, onClose }: Props) =
             onChange={(event) => setExpiresAt(event.currentTarget.value)}
           />
         </Group>
-        {error && (
+        {(blockedReason || error) && (
           <Text role="alert" c="red">
-            {error}
+            {blockedReason || error}
           </Text>
         )}
         <Group>
-          <Button onClick={save}>Сохранить срок</Button>
+          <Button onClick={save} disabled={blockedReason !== null}>
+            Сохранить срок
+          </Button>
           <Button variant="default" onClick={onClose}>
             Отменить
           </Button>

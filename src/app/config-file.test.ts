@@ -11,6 +11,26 @@ const parseWith = (change: (file: Record<string, any>) => void) => {
 const errorsOf = (result: ReturnType<typeof parseConfigFile>) => (result.ok ? [] : result.errors);
 
 describe("экспорт и импорт конфигурации", () => {
+  it("читает отзыв v3 со смещением и переносит его без потери точности", () => {
+    const result = parseWith((file) => {
+      file.version = 3;
+      Object.assign(file.permissions[0], {
+        startsAt: "2026-03-01T09:00:00Z",
+        expiresAt: "2026-03-15T09:00:00Z",
+        revokedAt: "2026-03-06T12:00:12.345+03:00",
+      });
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.config.permissions[0]).toEqual({
+      ...seedConfig.permissions[0],
+      startsAt: "2026-03-01T09:00:00.000Z",
+      expiresAt: "2026-03-15T09:00:00.000Z",
+      revokedAt: "2026-03-06T09:00:12.345Z",
+    });
+    expect(JSON.parse(exportConfig(result.config)).version).toBe(3);
+    expect(parseConfigFile(exportConfig(result.config))).toEqual(result);
+  });
   it("читает временное разрешение v2 и нормализует явное смещение", () => {
     const result = parseWith((file) => {
       file.version = 2;
@@ -62,6 +82,56 @@ describe("экспорт и импорт конфигурации", () => {
 });
 
 describe("проверка файла импорта", () => {
+  it("собирает ошибки отзывов и не возвращает частичную конфигурацию", () => {
+    for (const revokedAt of [null, "", 123, "2026-02-30T09:00:00Z", "2026-03-06T09:00"]) {
+      const result = parseWith((file) => {
+        Object.assign(file.permissions[0], {
+          startsAt: "2026-03-01T00:00:00Z",
+          expiresAt: "2026-03-15T00:00:00Z",
+          revokedAt,
+        });
+        file.permissions[1].revokedAt = "2026-03-06T00:00:00Z";
+      });
+      expect(result).toEqual({
+        ok: false,
+        errors: [
+          "permissions[0]: отзыв требует временное разрешение и корректный момент с часовым поясом",
+          "permissions[1]: отзыв требует временное разрешение и корректный момент с часовым поясом",
+        ],
+      });
+    }
+  });
+  it.each([
+    "2026-02-28T00:00:00Z",
+    "2026-03-01T00:00:00Z",
+    "2026-03-15T00:00:00Z",
+    "2026-03-20T00:00:00Z",
+  ])("принимает отзыв %s независимо от положения относительно интервала", (revokedAt) => {
+    const result = parseWith((file) =>
+      Object.assign(file.permissions[0], {
+        startsAt: "2026-03-01T00:00:00Z",
+        expiresAt: "2026-03-15T00:00:00Z",
+        revokedAt,
+      }),
+    );
+    expect(result.ok).toBe(true);
+  });
+  it.each([2, 1, 0, -1])("не отбрасывает отзыв в прежней версии %s", (version) => {
+    for (const revokedAt of ["2026-03-06T00:00:00Z", null, ""]) {
+      const result = parseWith((file) => {
+        file.version = version;
+        Object.assign(file.permissions[0], {
+          startsAt: "2026-03-01T00:00:00Z",
+          expiresAt: "2026-03-15T00:00:00Z",
+          revokedAt,
+        });
+      });
+      expect(result).toEqual({
+        ok: false,
+        errors: ["permissions[0]: поле revokedAt требует версию 3"],
+      });
+    }
+  });
   it.each([1, 0, -1])(
     "сохраняет прежние бессрочные данные версии %s и дубли с разными ID",
     (version) => {

@@ -18,6 +18,7 @@ export const App = () => {
     config,
     checkAccess,
     grantPermission,
+    removePermission,
     revokePermission,
     changePermissionPeriod,
     exportJson,
@@ -25,6 +26,7 @@ export const App = () => {
     evaluationTime,
     setEvaluationTime,
     statusOf,
+    editErrorOf,
   } = useSimulator();
   const [userId, setUserId] = useState("");
   const [groupId, setGroupId] = useState("");
@@ -122,9 +124,11 @@ export const App = () => {
         <PermissionsPanel
           config={config}
           onGrant={grantPermission}
+          onRemove={removePermission}
           onRevoke={revokePermission}
           onUpdate={changePermissionPeriod}
           statusOf={statusOf}
+          editErrorOf={editErrorOf}
           evaluationTime={evaluationTime}
         />
         <ConfigTransfer exportJson={exportJson} onImport={importJson} />

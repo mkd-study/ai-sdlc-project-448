@@ -15,9 +15,11 @@ import { PermissionPeriodEditor } from "./PermissionPeriodEditor";
 type Props = {
   config: Config;
   onGrant: (subject: Subject, serviceId: string, period?: PermissionPeriod) => GrantResult;
-  onRevoke: (permissionId: string) => void;
+  onRemove: (permissionId: string) => void;
+  onRevoke: (permissionId: string, revokedAt: string) => GrantResult;
   onUpdate: (permissionId: string, period: PermissionPeriod) => UpdateResult;
   statusOf: (period: PermissionPeriod) => PermissionStatus | null;
+  editErrorOf: (permission: Permission) => string | null;
   evaluationTime: string;
 };
 
@@ -26,6 +28,7 @@ const statusLabels: Record<PermissionStatus, string> = {
   scheduled: "Ещё не началось",
   active: "Действует",
   expired: "Срок истёк",
+  revoked: "Отозвано",
 };
 
 const subjectName = (subject: Subject, config: Config): string => {
@@ -49,9 +52,11 @@ const toSubject = (value: string): Subject | null => {
 export const PermissionsPanel = ({
   config,
   onGrant,
+  onRemove,
   onRevoke,
   onUpdate,
   statusOf,
+  editErrorOf,
   evaluationTime,
 }: Props) => {
   const [subjectValue, setSubjectValue] = useState("");
@@ -60,6 +65,7 @@ export const PermissionsPanel = ({
   const [message, setMessage] = useState("");
   const [startsAt, setStartsAt] = useState("");
   const [expiresAt, setExpiresAt] = useState("");
+  const [revokedAt, setRevokedAt] = useState("");
   const [editing, setEditing] = useState<Permission | null>(null);
   if (editing && !config.permissions.includes(editing)) {
     setEditing(null);
@@ -111,6 +117,17 @@ export const PermissionsPanel = ({
     );
   };
 
+  const revoke = (permissionId: string) => {
+    const result = onRevoke(permissionId, revokedAt);
+    setMessage(
+      result.status === "changed"
+        ? "Разрешение отозвано"
+        : result.status === "invalid"
+          ? result.error
+          : "Разрешение больше не существует",
+    );
+  };
+
   return (
     <Paper withBorder p="md">
       <Stack gap="sm">
@@ -120,11 +137,25 @@ export const PermissionsPanel = ({
         <Text size="sm" c="dimmed">
           Статусы на момент проверки: {evaluationTime.replace("T", " ") || "не указан"}
         </Text>
+        <TextInput
+          type="datetime-local"
+          label="Момент отзыва временных разрешений"
+          description={`Общее поле для всех кнопок «Отозвать». Пустое — использовать момент проверки. Часовой пояс: ${browserTimeZone()}`}
+          data-testid="permission-revoked-at"
+          value={revokedAt}
+          onChange={(event) => setRevokedAt(event.currentTarget.value)}
+        />
         {config.permissions.map((permission) => (
           <Stack key={permission.id} gap="xs" data-testid={`permission-item-${permission.id}`}>
             <Group justify="space-between" align="flex-start">
               <Stack gap={0}>
                 <Text>{describePermission(permission, config)}</Text>
+                {permission.revokedAt !== undefined && (
+                  <Text size="sm" c="dimmed">
+                    Отозвано с{" "}
+                    {formatLocalDateTime(new Date(permission.revokedAt)).replace("T", " ")}
+                  </Text>
+                )}
                 {permission.startsAt && (
                   <Text size="sm" c="dimmed">
                     {formatLocalDateTime(new Date(permission.startsAt)).replace("T", " ")} —{" "}
@@ -139,10 +170,22 @@ export const PermissionsPanel = ({
                 </Text>
               </Stack>
               <Group gap="xs">
+                {permission.startsAt !== undefined && permission.revokedAt === undefined && (
+                  <Button
+                    variant="default"
+                    size="xs"
+                    data-testid={`permission-revoke-${permission.id}`}
+                    onClick={() => revoke(permission.id)}
+                  >
+                    Отозвать
+                  </Button>
+                )}
                 <Button
                   variant="default"
                   size="xs"
                   data-testid={`permission-edit-${permission.id}`}
+                  disabled={editErrorOf(permission) !== null}
+                  title={editErrorOf(permission) ?? undefined}
                   onClick={() => setEditing(permission)}
                 >
                   Изменить срок
@@ -151,7 +194,7 @@ export const PermissionsPanel = ({
                   variant="default"
                   size="xs"
                   data-testid={`permission-remove-${permission.id}`}
-                  onClick={() => onRevoke(permission.id)}
+                  onClick={() => onRemove(permission.id)}
                 >
                   Удалить
                 </Button>
@@ -161,6 +204,7 @@ export const PermissionsPanel = ({
               <PermissionPeriodEditor
                 key={permission.id}
                 permission={editing}
+                blockedReason={editErrorOf(permission)}
                 onSave={onUpdate}
                 onClose={() => setEditing(null)}
               />

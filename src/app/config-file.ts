@@ -1,9 +1,9 @@
 import type { Config, Group, Permission, Service, User } from "../domain/model";
-import { parsePermissionPeriod } from "../domain/permission-period";
+import { parseInstant, parsePermissionPeriod } from "../domain/permission-period";
 
 // Формат файла конфигурации (JSON, одинаковый для экспорта, импорта и хранения в браузере):
 //   {
-//     "version": 2,                                   целое число
+//     "version": 3,                                   целое число
 //     "users": [{ "id", "name", "groupIds": [groupId] }],
 //     "groups": [{ "id", "name" }],
 //     "services": [{ "id", "name" }],
@@ -14,8 +14,11 @@ import { parsePermissionPeriod } from "../domain/permission-period";
 // v2 добавляет парные startsAt/expiresAt в ISO 8601 с явным часовым поясом.
 // Отсутствие обеих границ означает бессрочность. Экспорт сохраняет границы в UTC.
 // Прежние версии без сроков читаются; наличие сроков требует v2.
+// v3 добавляет необязательный revokedAt только временным разрешениям, в том же ISO-формате.
+// Отзыв не меняет исходный интервал. Экспорт сохраняет его точный момент в UTC.
+// Наличие revokedAt в прежней версии отвергается; понижение версии сняло бы ограничение.
 
-export const CONFIG_VERSION = 2;
+export const CONFIG_VERSION = 3;
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] };
 
@@ -104,12 +107,23 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
     errors.push(`${where}: ${period.error}`);
     return null;
   }
-  return {
+  const permission: Permission = {
     id: readText(item, "id", where, errors),
     subject: { type: subject.type, id: readText(subject, "id", `${where}.subject`, errors) },
     serviceId: readText(item, "serviceId", where, errors),
     ...period.period,
   };
+  if ("revokedAt" in item) {
+    const revokedAt = parseInstant(item.revokedAt);
+    if (!revokedAt || permission.startsAt === undefined) {
+      errors.push(
+        `${where}: отзыв требует временное разрешение и корректный момент с часовым поясом`,
+      );
+      return null;
+    }
+    return { ...permission, revokedAt: revokedAt.toISOString() };
+  }
+  return permission;
 };
 
 const checkReferences = (config: Config, source: Json, errors: string[]): void => {
@@ -170,6 +184,10 @@ export const parseConfigFile = (text: string): ParseResult => {
     groups: readList(root, "groups", errors, readNamed),
     services: readList(root, "services", errors, readNamed),
     permissions: readList(root, "permissions", errors, (item, where, issues) => {
+      if (version < 3 && "revokedAt" in item) {
+        issues.push(`${where}: поле revokedAt требует версию 3`);
+        return null;
+      }
       if (version < 2 && ("startsAt" in item || "expiresAt" in item)) {
         issues.push(`${where}: поля срока требуют версию 2`);
         return null;

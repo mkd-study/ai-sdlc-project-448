@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { parsePermissionPeriod } from "./permission-period";
+import { parseInstant, parsePermissionPeriod } from "./permission-period";
+
+it("проверяет однозначный момент отзыва и сохраняет точность смещения", () => {
+  expect(parseInstant("2026-03-06T12:00:12.345+03:00")?.toISOString()).toBe(
+    "2026-03-06T09:00:12.345Z",
+  );
+  for (const value of [null, "", 1, "2026-02-30T09:00:00Z", "2026-03-06T09:00"]) {
+    expect(parseInstant(value)).toBeNull();
+  }
+});
 
 describe("проверка срока разрешения", () => {
   it.each([
