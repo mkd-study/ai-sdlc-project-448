@@ -6,7 +6,7 @@ import type { AccessExplanationResult, PermissionStatus } from "../domain/access
 import type { Config, Permission, PermissionPeriod, Subject } from "../domain/model";
 import { exportConfig } from "./config-file";
 import { prepareImport } from "./import-preview";
-import type { ImportPreview } from "./import-preview";
+import type { ImportState } from "../domain/import-preview";
 import {
   addPermission,
   permissionEditError,
@@ -35,7 +35,14 @@ export type {
   User,
 } from "../domain/model";
 export { selectEmployees } from "./employee-selection";
-export type { PermissionField, PermissionChange, NamedChange, UserChange } from "./import-preview";
+export type {
+  PermissionField,
+  PermissionChange,
+  NamedChange,
+  UserChange,
+  ImportPreview,
+  ImportState,
+} from "../domain/import-preview";
 export {
   browserTimeZone,
   formatLocalDateTime,
@@ -50,13 +57,6 @@ export type UpdateResult = GrantResult;
 export type ImportResult =
   | { ok: true; preservedRevocations: number }
   | { ok: false; errors: string[] };
-
-type PreviewDirectories = Pick<Config, "users" | "groups" | "services">;
-export type ImportState =
-  | { status: "idle" | "reading" | "invalidated" }
-  | { status: "preview"; id: number; changes: ImportPreview; directories: PreviewDirectories }
-  | { status: "error"; errors: string[] }
-  | { status: "success"; preservedRevocations: number };
 
 type PendingImport = { id: number; revision: number } & (
   | { status: "reading" }

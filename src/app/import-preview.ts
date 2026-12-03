@@ -1,41 +1,14 @@
+import type {
+  Change,
+  ImportPreview,
+  NamedEntry,
+  PermissionChange,
+  PermissionField,
+} from "../domain/import-preview";
 import type { Config, Permission, User } from "../domain/model";
 import { parseConfigFile } from "./config-file";
 import { reconcileRevocations } from "./revocations";
 import type { ReconcileResult, SimulatorState } from "./revocations";
-
-export type PermissionField =
-  | "issuanceId"
-  | "subject"
-  | "serviceId"
-  | "startsAt"
-  | "expiresAt"
-  | "revokedAt";
-
-type Change<T, Field> =
-  | { kind: "added"; after: T }
-  | { kind: "removed"; before: T }
-  | { kind: "changed"; before: T; after: T; fields: Field[] };
-
-export type PermissionChange =
-  | { kind: "added"; after: Permission; preservedRevocation?: string }
-  | { kind: "removed"; before: Permission }
-  | { kind: "changed"; before: Permission; after: Permission; fields: PermissionField[] }
-  | {
-      kind: "kept";
-      before: Permission;
-      after: Permission;
-      fields: PermissionField[];
-      preservedRevocation: string;
-    };
-type NamedEntry = { id: string; name: string };
-export type NamedChange = Change<NamedEntry, "name">;
-export type UserChange = Change<User, "name" | "groupIds">;
-export type ImportPreview = {
-  permissions: PermissionChange[];
-  users: UserChange[];
-  groups: NamedChange[];
-  services: NamedChange[];
-};
 
 type Preparation =
   | Exclude<ReconcileResult, { ok: true }>

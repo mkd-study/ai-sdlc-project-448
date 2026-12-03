@@ -1,5 +1,5 @@
 | № | Серьёзность | Где | Что нарушено | Пункт требования | Решение |
 | --- | --- | --- | --- | --- | --- |
-| 1 | high | `src/app/import-preview.ts:6-38`, `src/app/index.ts:54-59` | Общие типы предпросмотра (`PermissionField`, `PermissionChange`, `NamedChange`, `UserChange`, `ImportPreview`, `ImportState`) объявлены в слое приложения, хотя используются компонентом `ImportPreviewPanel`. Новые общие типы должны быть объявлены в `src/domain` и реэкспортированы через `src/app/index.ts`. | Архитектура, раздел «Где живут общие типы» | |
+| 1 | high | `src/app/import-preview.ts:6-38`, `src/app/index.ts:54-59` | Общие типы предпросмотра (`PermissionField`, `PermissionChange`, `NamedChange`, `UserChange`, `ImportPreview`, `ImportState`) объявлены в слое приложения, хотя используются компонентом `ImportPreviewPanel`. Новые общие типы должны быть объявлены в `src/domain` и реэкспортированы через `src/app/index.ts`. | Архитектура, раздел «Где живут общие типы» | Закрыто. Все шесть типов объявлены в [доменной модели предпросмотра](../../src/domain/import-preview.ts) и реэкспортированы через [публичный API приложения](../../src/app/index.ts). |
 
-Итог: high: 1, medium: 0, low: 0.
+Единственное замечание высокого уровня закрыто. На Node.js 26.13.1 прошли сборка, 298 тестов, проверки стиля и архитектуры.
