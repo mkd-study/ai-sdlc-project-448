@@ -16,6 +16,18 @@ export const parseLocalDateTime = (value: string): Date | null => {
 export const currentLocalDateTime = (): string => formatLocalDateTime(new Date());
 export const browserTimeZone = (): string => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+/** Точный момент для чтения; минутные поля ввода используют отдельный формат. */
+export const formatDisplayDateTime = (date: Date): string => {
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const seconds = date.getSeconds();
+  const milliseconds = date.getMilliseconds();
+  const precision = seconds || milliseconds ? `:${pad(seconds)}` : "";
+  const fraction = milliseconds ? `.${String(milliseconds).padStart(3, "0")}` : "";
+  const offset = -date.getTimezoneOffset();
+  const offsetText = `${offset < 0 ? "-" : "+"}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+  return `${formatLocalDateTime(date).replace("T", " ")}${precision}${fraction} (${browserTimeZone()}, UTC${offsetText})`;
+};
+
 export const periodFromLocal = (
   startsAt: string,
   expiresAt: string,

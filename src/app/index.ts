@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { calculateAccess, permissionStatus } from "../domain/access";
-import type { AccessResult, PermissionStatus } from "../domain/access";
+import { explainAccess, permissionStatus } from "../domain/access";
+import type { AccessExplanationResult, PermissionStatus } from "../domain/access";
 import type { Config, Permission, PermissionPeriod, Subject } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
 import {
@@ -13,7 +13,14 @@ import {
 import { loadConfig, saveConfig } from "./storage";
 import { currentLocalDateTime, parseLocalDateTime } from "./date-time";
 
-export type { AccessResult, AccessSource, PermissionStatus } from "../domain/access";
+export type {
+  AccessResult,
+  AccessSource,
+  PermissionStatus,
+  AccessExplanation,
+  AccessExplanationResult,
+  ExplanationStatus,
+} from "../domain/access";
 export type {
   Config,
   Group,
@@ -24,7 +31,12 @@ export type {
   User,
 } from "../domain/model";
 export { selectEmployees } from "./employee-selection";
-export { browserTimeZone, formatLocalDateTime, periodFromLocal } from "./date-time";
+export {
+  browserTimeZone,
+  formatLocalDateTime,
+  formatDisplayDateTime,
+  periodFromLocal,
+} from "./date-time";
 
 export type GrantResult =
   | { status: "changed" | "unchanged" | "exists" | "missing" }
@@ -36,7 +48,7 @@ export type Simulator = {
   config: Config;
   evaluationTime: string;
   setEvaluationTime: (value: string) => void;
-  checkAccess: (userId: string, serviceId: string) => AccessResult | null;
+  checkAccess: (userId: string, serviceId: string) => AccessExplanationResult | null;
   statusOf: (period: PermissionPeriod) => PermissionStatus | null;
   editErrorOf: (permission: Permission) => string | null;
   grantPermission: (subject: Subject, serviceId: string, period?: PermissionPeriod) => GrantResult;
@@ -68,7 +80,7 @@ export const useSimulator = (): Simulator => {
     statusOf: (period) => (at ? permissionStatus(period, at) : null),
     editErrorOf: (permission) => permissionEditError(permission, at),
     checkAccess: (userId, serviceId) =>
-      at ? calculateAccess(config, { userId, serviceId, at }) : null,
+      at ? explainAccess(config, { userId, serviceId, at }) : null,
     grantPermission: (subject, serviceId, period) => {
       const result = addPermission(config, subject, serviceId, period);
       if (result.status === "changed") replace(result.config);

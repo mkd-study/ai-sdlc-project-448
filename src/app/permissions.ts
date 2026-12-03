@@ -59,7 +59,7 @@ export const permissionEditError = (permission: Permission, at: Date | null): st
   if (!at || !Number.isFinite(at.getTime()))
     return "Укажите корректный момент проверки для изменения срока";
   if (permission.revokedAt !== undefined && at.getTime() >= Date.parse(permission.revokedAt)) {
-    return "На выбранный момент разрешение отозвано. Для изменения срока выберите момент до отзыва";
+    return "К выбранному времени момент отзыва уже наступил. Для изменения срока выберите момент до отзыва";
   }
   return null;
 };

@@ -54,7 +54,199 @@ const temporaryConfig = (): Config => ({
   ],
 });
 
+describe("объяснение импортированной конфигурации", () => {
+  it("объясняет все разрешения v1 как бессрочные активные на прошлый и будущий моменты", async () => {
+    renderApp();
+    await upload(JSON.stringify({ version: 1, ...seedConfig }));
+    expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+    await pickAccess("anna", "ledger");
+    for (const value of ["2020-01-01T00:00", "2040-01-01T00:00"]) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      const rows = within(screen.getByTestId("access-explanation")).getAllByTestId(
+        /^explanation-item-/,
+      );
+      expect(rows).toHaveLength(2);
+      for (const row of rows) {
+        expect(row).toHaveAttribute("data-status", "active");
+        expect(row).toHaveTextContent("действует");
+        expect(row).toHaveTextContent("Бессрочно");
+      }
+      expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(2);
+    }
+  });
+  it("показывает точные даты v3 и сохраняет объяснение при ошибочном импорте", async () => {
+    vi.stubEnv("TZ", "Europe/Moscow");
+    const config = temporaryConfig();
+    config.permissions = config.permissions.map((p) =>
+      p.id === "p6" && p.startsAt !== undefined
+        ? { ...p, revokedAt: "2026-03-06T09:00:12.345Z" }
+        : p,
+    );
+    renderApp();
+    await upload(exportConfig(config));
+    await pickAccess("anna", "mail");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-07T00:00" },
+    });
+    const explanation = screen.getByTestId("access-explanation").textContent;
+    expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "revoked");
+    expect(screen.getByTestId("explanation-item-p6")).toHaveTextContent(
+      "2026-03-06 12:00:12.345 (Europe/Moscow, UTC+03:00)",
+    );
+    const saved = localStorage.getItem(STORAGE_KEY);
+    for (const invalid of [{ revokedAt: null }, { serviceId: "missing" }]) {
+      await upload(
+        JSON.stringify({
+          version: 3,
+          ...config,
+          permissions: config.permissions.map((p) => (p.id === "p6" ? { ...p, ...invalid } : p)),
+        }),
+      );
+      expect(screen.getByTestId("import-error")).toBeInTheDocument();
+      expect(screen.getByTestId("access-explanation").textContent).toBe(explanation);
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    }
+  });
+  it.each(["сотрудник", "сервис"])(
+    "обновляет объяснение при смене членства и убирает контейнер, если удалён %s",
+    async (removed) => {
+      const config: Config = {
+        ...seedConfig,
+        permissions: [
+          { ...temporaryConfig().permissions[5], subject: { type: "group", id: "accounting" } },
+        ],
+      };
+      renderApp();
+      await upload(exportConfig(config));
+      await pickAccess("anna", "mail");
+      fireEvent.change(screen.getByTestId("evaluation-time"), {
+        target: { value: "2026-03-05T00:00" },
+      });
+      expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "active");
+      const noMembership = {
+        ...config,
+        users: config.users.map((u) => (u.id === "anna" ? { ...u, groupIds: [] } : u)),
+      };
+      await upload(exportConfig(noMembership));
+      expect(screen.getByTestId("evaluation-time")).toHaveValue("2026-03-05T00:00");
+      expect(screen.queryByTestId("explanation-item-p6")).not.toBeInTheDocument();
+      expect(screen.getByTestId("access-explanation")).toHaveTextContent(
+        "Разрешений для этой пары нет",
+      );
+      await upload(
+        exportConfig(
+          removed === "сотрудник"
+            ? { ...noMembership, users: noMembership.users.filter(({ id }) => id !== "anna") }
+            : {
+                ...noMembership,
+                services: noMembership.services.filter(({ id }) => id !== "mail"),
+                permissions: [],
+              },
+        ),
+      );
+      expect(screen.queryByTestId("access-explanation")).not.toBeInTheDocument();
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Выберите сотрудника и сервис");
+    },
+  );
+});
+
 describe("досрочный отзыв в интерфейсе", () => {
+  it("обновляет объяснение после изменения срока, выдачи, отзыва и удаления", async () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(temporaryConfig()));
+    renderApp();
+    const events = userEvent.setup();
+    await pickAccess("anna", "mail");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-06T00:00" },
+    });
+    expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "active");
+    await events.click(screen.getByTestId("permission-edit-p6"));
+    fireEvent.change(screen.getByTestId("permission-edit-starts-at"), {
+      target: { value: "2026-03-10T00:00" },
+    });
+    await events.click(screen.getByRole("button", { name: "Сохранить срок" }));
+    expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "pending");
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    await events.selectOptions(
+      screen.getByLabelText("Группа сотрудников для выдачи"),
+      "accounting",
+    );
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "group:accounting");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "mail");
+    await events.click(screen.getByTestId("permission-add"));
+    const groupId = readExport().permissions.at(-1)!.id;
+    expect(screen.getByTestId(`explanation-item-${groupId}`)).toHaveAttribute(
+      "data-status",
+      "active",
+    );
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-12T00:00" },
+    });
+    expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(2);
+    await events.click(screen.getByTestId("permission-revoke-p6"));
+    expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "revoked");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(1);
+    await events.click(screen.getByTestId("permission-remove-p6"));
+    expect(screen.queryByTestId("explanation-item-p6")).not.toBeInTheDocument();
+    expect(screen.getByTestId(`explanation-item-${groupId}`)).toHaveAttribute(
+      "data-status",
+      "active",
+    );
+    await events.selectOptions(screen.getByTestId("user-select"), "boris");
+    expect(screen.queryByTestId(`explanation-item-${groupId}`)).not.toBeInTheDocument();
+    expect(screen.getByTestId("explanation-item-p5")).toHaveAttribute("data-status", "active");
+  });
+  it("оставляет прямой доступ и объясняет отзыв разрешения группы", async () => {
+    const config = temporaryConfig();
+    config.permissions.push({
+      ...config.permissions[5],
+      id: "group-timed",
+      subject: { type: "group", id: "accounting" },
+    });
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    renderApp();
+    await pickAccess("anna", "mail");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-06T00:00" },
+    });
+    await userEvent.setup().click(screen.getByTestId("permission-revoke-group-timed"));
+    expect(screen.getByTestId("explanation-item-group-timed")).toHaveAttribute(
+      "data-status",
+      "revoked",
+    );
+    expect(screen.getByTestId("explanation-item-p6")).toHaveAttribute("data-status", "active");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+    expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(1);
+  });
+  it("блокирует редактор после раннего отзыва до начала и после окончания интервала", async () => {
+    const config = temporaryConfig();
+    config.permissions = config.permissions.map((p) =>
+      p.id === "p6" && p.startsAt !== undefined
+        ? { ...p, revokedAt: new Date("2026-02-28T00:00").toISOString() }
+        : p,
+    );
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    renderApp();
+    for (const [value, status] of [
+      ["2026-02-28T12:00", "Ещё не началось"],
+      ["2026-03-20T00:00", "Срок истёк"],
+    ]) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      expect(
+        within(screen.getByTestId("permission-item-p6")).getByText(status),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId("permission-edit-p6")).toBeDisabled();
+      expect(screen.queryByTestId("permission-revoke-p6")).not.toBeInTheDocument();
+    }
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-02-27T00:00" },
+    });
+    expect(screen.getByTestId("permission-edit-p6")).toBeEnabled();
+    expect(screen.queryByTestId("permission-revoke-p6")).not.toBeInTheDocument();
+  });
   it("показывает истёкший срок и отметку будущего отзыва между окончанием и отзывом", async () => {
     localStorage.setItem(STORAGE_KEY, exportConfig(temporaryConfig()));
     renderApp();
@@ -68,17 +260,17 @@ describe("досрочный отзыв в интерфейсе", () => {
       target: { value: "2026-03-15T08:59" },
     });
     expect(within(row).getByText("Действует")).toBeInTheDocument();
-    expect(row).toHaveTextContent("Отозвано с 2026-03-20 09:00");
+    expect(row).toHaveTextContent("Момент отзыва: 2026-03-20 09:00");
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
     for (const [value, status] of [
       ["2026-03-15T09:00", "Срок истёк"],
       ["2026-03-17T09:00", "Срок истёк"],
-      ["2026-03-20T09:00", "Отозвано"],
+      ["2026-03-20T09:00", "Срок истёк"],
     ]) {
       fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
       expect(within(row).getByText(status)).toBeInTheDocument();
-      expect(row).toHaveTextContent("Отозвано с 2026-03-20 09:00");
+      expect(row).toHaveTextContent("Момент отзыва: 2026-03-20 09:00");
       expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
       expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
     }
@@ -185,7 +377,7 @@ describe("досрочный отзыв в интерфейсе", () => {
     });
     await userEvent.setup().click(screen.getByTestId("permission-revoke-p6"));
     expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(
-      "Отозвано с 2026-03-06 12:00",
+      "Момент отзыва: 2026-03-06 12:00",
     );
     const exported = readExport();
     expect(exported.permissions.find(({ id }) => id === "p6")?.revokedAt).toBe(
@@ -206,7 +398,7 @@ describe("досрочный отзыв в интерфейсе", () => {
     await upload(JSON.stringify(exported));
     expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
     expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(
-      "Отозвано с 2026-03-06 09:00",
+      "Момент отзыва: 2026-03-06 09:00",
     );
     expect(readExport()).toEqual(exported);
     await pickAccess("anna", "mail");
@@ -334,13 +526,13 @@ describe("досрочный отзыв в интерфейсе", () => {
       target: { value: "2026-03-20T09:00" },
     });
     const saved = localStorage.getItem(STORAGE_KEY);
-    for (const value of ["2026-03-06T00:00", "2026-03-07T00:00", ""]) {
+    for (const value of ["2026-03-06T00:00", "2026-03-07T00:00", "2026-03-20T00:00", ""]) {
       fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
       expect(screen.getByRole("button", { name: "Сохранить срок" })).toBeDisabled();
       expect(screen.getByTestId("permission-edit-p6")).toHaveProperty("disabled", value !== "");
       expect(screen.getByTestId("permission-edit-expires-at")).toHaveValue("2026-03-20T09:00");
       expect(within(screen.getByTestId("permission-editor")).getByRole("alert")).toHaveTextContent(
-        value ? "разрешение отозвано" : "Укажите корректный момент проверки",
+        value ? "момент отзыва уже наступил" : "Укажите корректный момент проверки",
       );
       expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
     }
@@ -422,7 +614,7 @@ describe("досрочный отзыв в интерфейсе", () => {
     });
     await userEvent.setup().click(screen.getByTestId("permission-revoke-p6"));
     const row = screen.getByTestId("permission-item-p6");
-    expect(row).toHaveTextContent("Отозвано с 2026-03-06 00:00");
+    expect(row).toHaveTextContent("Момент отзыва: 2026-03-06 00:00");
     expect(row).toHaveTextContent("Действует");
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
     expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
@@ -430,13 +622,15 @@ describe("досрочный отзыв в интерфейсе", () => {
       fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
       expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
       expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
-      expect(within(row).getByText("Отозвано")).toBeInTheDocument();
+      expect(
+        within(row).getByText(value === "2026-03-20T00:00" ? "Срок истёк" : "Отозвано"),
+      ).toBeInTheDocument();
     }
     fireEvent.change(screen.getByTestId("evaluation-time"), {
       target: { value: "2026-03-05T23:59" },
     });
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
-    expect(row).toHaveTextContent("Отозвано с 2026-03-06 00:00");
+    expect(row).toHaveTextContent("Момент отзыва: 2026-03-06 00:00");
   });
   it("пустое поле отзывает по последнему времени проверки, а ошибка сохраняет данные", async () => {
     localStorage.setItem(STORAGE_KEY, exportConfig(temporaryConfig()));

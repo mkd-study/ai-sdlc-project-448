@@ -1,17 +1,10 @@
 import { Container, List, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useState } from "react";
 import { browserTimeZone, selectEmployees, useSimulator } from "../app";
-import type { AccessSource, Config } from "../app";
 import { ConfigTransfer } from "./ConfigTransfer";
 import { PermissionsPanel } from "./PermissionsPanel";
-
-const describeSource = (source: AccessSource, config: Config): string => {
-  if (source.kind === "direct") {
-    return "Прямое разрешение";
-  }
-  const group = config.groups.find((candidate) => candidate.id === source.groupId);
-  return `Группа «${group?.name ?? source.groupId}»`;
-};
+import { AccessExplanationPanel } from "./AccessExplanationPanel";
+import { describeSource } from "./access-source";
 
 export const App = () => {
   const {
@@ -121,6 +114,9 @@ export const App = () => {
             </List>
           )}
         </Paper>
+        {selection.userId && selectedServiceId && (
+          <AccessExplanationPanel result={result} config={config} />
+        )}
         <PermissionsPanel
           config={config}
           onGrant={grantPermission}

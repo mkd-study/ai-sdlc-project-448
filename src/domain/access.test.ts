@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calculateAccess, permissionStatus } from "./access";
+import { calculateAccess, explainAccess, permissionStatus } from "./access";
 import type { Config } from "./model";
 
 const config: Config = {
@@ -26,7 +26,143 @@ const config: Config = {
 
 const at = new Date("2026-10-06T12:00:00Z");
 
+describe("объяснение доступа", () => {
+  it.each(["p3", "p4"])(
+    "согласует объяснение с источниками после отзыва %s и не меняет входные данные",
+    (revokedId) => {
+      const data: Config = {
+        ...config,
+        permissions: config.permissions.map((p) =>
+          p.id === revokedId
+            ? {
+                ...p,
+                startsAt: "2026-03-01T00:00:00Z",
+                expiresAt: "2026-03-15T00:00:00Z",
+                revokedAt: "2026-03-06T00:00:00Z",
+              }
+            : p,
+        ),
+      };
+      const original = structuredClone(data);
+      for (const [instant, activeIds] of [
+        ["2026-03-05T23:59:59.999Z", ["p4", "p3"]],
+        ["2026-03-06T00:00:00Z", revokedId === "p3" ? ["p4"] : ["p3"]],
+        ["2026-03-15T00:00:00Z", revokedId === "p3" ? ["p4"] : ["p3"]],
+      ] as const) {
+        const query = { userId: "anna", serviceId: "mail", at: new Date(instant) };
+        const result = explainAccess(data, query);
+        expect(result.explanations.map(({ source }) => source.permissionId)).toEqual(["p3", "p4"]);
+        expect(result.sources.map(({ permissionId }) => permissionId)).toEqual(activeIds);
+        expect(
+          result.explanations
+            .filter(({ status }) => status === "active")
+            .map(({ source }) => source.permissionId)
+            .sort(),
+        ).toEqual([...activeIds].sort());
+        expect(result.granted).toBe(true);
+        expect(calculateAccess(data, query)).toEqual({ granted: true, sources: result.sources });
+        expect(explainAccess(data, query)).toEqual(result);
+        expect(data).toEqual(original);
+        expect(query.at.toISOString()).toBe(new Date(instant).toISOString());
+      }
+      const empty = explainAccess(data, { userId: "vera", serviceId: "mail", at });
+      expect(empty).toEqual({ granted: false, sources: [], explanations: [] });
+    },
+  );
+  it("сохраняет все состояния связанных разрешений и исходные даты в порядке конфигурации", () => {
+    const period = { startsAt: "2026-03-01T00:00:00Z", expiresAt: "2026-03-15T00:00:00Z" };
+    const pending = { startsAt: "2026-03-10T00:00:00Z", expiresAt: "2026-03-20T00:00:00Z" };
+    const expired = { startsAt: "2026-02-01T00:00:00Z", expiresAt: "2026-03-01T00:00:00Z" };
+    const data: Config = {
+      ...config,
+      users: [{ id: "anna", name: "Анна", groupIds: ["support", "accounting", "support"] }],
+      permissions: [
+        { id: "g1", subject: { type: "group", id: "support" }, serviceId: "mail", ...period },
+        {
+          id: "d1",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+          ...period,
+          revokedAt: "2026-03-05T12:00:12.345Z",
+        },
+        { id: "g2", subject: { type: "group", id: "accounting" }, serviceId: "mail", ...pending },
+        { id: "d2", subject: { type: "user", id: "anna" }, serviceId: "mail", ...expired },
+        { id: "d3", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+        { id: "other-user", subject: { type: "user", id: "boris" }, serviceId: "mail" },
+        { id: "other-group", subject: { type: "group", id: "outsiders" }, serviceId: "mail" },
+        { id: "other-service", subject: { type: "user", id: "anna" }, serviceId: "ledger" },
+      ],
+    };
+    expect(
+      explainAccess(data, {
+        userId: "anna",
+        serviceId: "mail",
+        at: new Date("2026-03-06T00:00:00Z"),
+      }).explanations,
+    ).toEqual([
+      {
+        source: { kind: "group", permissionId: "g1", groupId: "support" },
+        status: "active",
+        ...period,
+      },
+      {
+        source: { kind: "direct", permissionId: "d1" },
+        status: "revoked",
+        ...period,
+        revokedAt: "2026-03-05T12:00:12.345Z",
+      },
+      {
+        source: { kind: "group", permissionId: "g2", groupId: "accounting" },
+        status: "pending",
+        ...pending,
+      },
+      { source: { kind: "direct", permissionId: "d2" }, status: "expired", ...expired },
+      { source: { kind: "direct", permissionId: "d3" }, status: "active" },
+    ]);
+    expect(explainAccess(data, { userId: "vera", serviceId: "mail", at }).explanations).toEqual([]);
+  });
+});
+
 describe("calculateAccess", () => {
+  it.each([
+    ["2026-12-08T00:00:00Z", ["scheduled", "revoked", "revoked", "revoked", "revoked", "expired"]],
+    ["2026-12-10T00:00:00Z", ["scheduled", "revoked", "revoked", "revoked", "revoked", "expired"]],
+    ["2026-12-15T00:00:00Z", ["scheduled", "active", "active", "revoked", "revoked", "expired"]],
+    ["2026-12-20T00:00:00Z", ["scheduled", "active", "active", "active", "active", "expired"]],
+    ["2026-12-21T00:00:00Z", ["scheduled", "active", "active", "active", "active", "expired"]],
+  ])(
+    "интервал определяет состояние прямого и группового разрешения с отзывом %s",
+    (revokedAt, statuses) => {
+      const moments = [
+        "2026-12-09T23:59:59.999Z",
+        "2026-12-10T00:00:00Z",
+        "2026-12-14T23:59:59.999Z",
+        "2026-12-15T00:00:00Z",
+        "2026-12-19T23:59:59.999Z",
+        "2026-12-20T00:00:00Z",
+      ];
+      for (const subject of [
+        { type: "user", id: "anna" },
+        { type: "group", id: "support" },
+      ] as const) {
+        const permission = {
+          id: "timed",
+          subject,
+          serviceId: "mail",
+          startsAt: "2026-12-10T00:00:00Z",
+          expiresAt: "2026-12-20T00:00:00Z",
+          revokedAt,
+        };
+        for (const [index, instant] of moments.entries()) {
+          const query = { userId: "anna", serviceId: "mail", at: new Date(instant) };
+          expect(permissionStatus(permission, query.at)).toBe(statuses[index]);
+          expect(calculateAccess({ ...config, permissions: [permission] }, query).granted).toBe(
+            statuses[index] === "active",
+          );
+        }
+      }
+    },
+  );
   it("отзыв сохраняет независимые источники и порядок, а возврат в прошлое восстанавливает источник", () => {
     const period = { startsAt: "2026-03-01T00:00:00Z", expiresAt: "2026-03-15T00:00:00Z" };
     const timed: Config = {
@@ -80,9 +216,9 @@ describe("calculateAccess", () => {
   });
 
   it.each([
-    ["2026-02-28T00:00:00Z", false, false, "revoked"],
-    ["2026-03-01T09:00:00Z", false, false, "revoked"],
-    ["2026-03-15T09:00:00Z", true, false, "revoked"],
+    ["2026-02-28T00:00:00Z", false, false, "expired"],
+    ["2026-03-01T09:00:00Z", false, false, "expired"],
+    ["2026-03-15T09:00:00Z", true, false, "expired"],
     ["2026-03-20T00:00:00Z", true, false, "expired"],
   ] as const)("отзыв %s не расширяет исходный интервал", (revokedAt, inside, end, status) => {
     const permission = {
@@ -118,7 +254,7 @@ describe("calculateAccess", () => {
     for (const [instant, granted, status] of [
       ["2026-03-05T23:59:59.999Z", true, "active"],
       ["2026-03-06T00:00:00Z", false, "revoked"],
-      ["2026-03-20T00:00:00Z", false, "revoked"],
+      ["2026-03-20T00:00:00Z", false, "expired"],
     ] as const) {
       const query = { userId: "boris", serviceId: "ledger", at: new Date(instant) };
       expect(calculateAccess(timed, query)).toEqual({

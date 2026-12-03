@@ -13,6 +13,41 @@ beforeEach(() => {
 afterEach(() => vi.useRealTimers());
 
 describe("операции симулятора", () => {
+  it("пересчитывает полное объяснение на выбранный момент без записи в хранилище", () => {
+    const config = {
+      ...seedConfig,
+      permissions: seedConfig.permissions.map((p) =>
+        p.id === "p1"
+          ? {
+              ...p,
+              startsAt: new Date("2026-03-01T00:00").toISOString(),
+              expiresAt: new Date("2026-03-15T00:00").toISOString(),
+              revokedAt: new Date("2026-03-06T00:00").toISOString(),
+            }
+          : p,
+      ),
+    };
+    localStorage.setItem(STORAGE_KEY, exportConfig(config));
+    const saved = localStorage.getItem(STORAGE_KEY);
+    const { result } = renderHook(() => useSimulator());
+    for (const [value, status] of [
+      ["2026-02-28T00:00", "pending"],
+      ["2026-03-05T00:00", "active"],
+      ["2026-03-06T00:00", "revoked"],
+      ["2026-03-15T00:00", "expired"],
+    ]) {
+      act(() => result.current.setEvaluationTime(value));
+      expect(
+        result.current.checkAccess("anna", "ledger")?.explanations.map(({ status }) => status),
+      ).toEqual([status, "active"]);
+      expect(result.current.config).toEqual(config);
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    }
+    for (const value of ["", "ошибка"]) {
+      act(() => result.current.setEvaluationTime(value));
+      expect(result.current.checkAccess("anna", "ledger")).toBeNull();
+    }
+  });
   it("проверяет актуальный момент при сохранении срока и разрешает возврат до отзыва", () => {
     const { result } = renderHook(() => useSimulator());
     const period = { startsAt: "2026-03-01T00:00:00Z", expiresAt: "2026-03-15T00:00:00Z" };

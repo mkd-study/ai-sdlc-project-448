@@ -152,7 +152,7 @@ export const PermissionsPanel = ({
                 <Text>{describePermission(permission, config)}</Text>
                 {permission.revokedAt !== undefined && (
                   <Text size="sm" c="dimmed">
-                    Отозвано с{" "}
+                    Момент отзыва:{" "}
                     {formatLocalDateTime(new Date(permission.revokedAt)).replace("T", " ")}
                   </Text>
                 )}
@@ -184,7 +184,7 @@ export const PermissionsPanel = ({
                   variant="default"
                   size="xs"
                   data-testid={`permission-edit-${permission.id}`}
-                  disabled={statusOf(permission) === "revoked"}
+                  disabled={statusOf(permission) !== null && editErrorOf(permission) !== null}
                   title={editErrorOf(permission) ?? undefined}
                   onClick={() => setEditing(permission)}
                 >
