@@ -12,42 +12,50 @@ const accessOf = (config: typeof seedConfig, userId: string, serviceId: string) 
   calculateAccess(config, { userId, serviceId, at: new Date("2026-01-01T00:00:00Z") });
 
 describe("изменение срока разрешения", () => {
-  it("сохраняет точный отзыв при изменении срока до него и блокирует позднее сохранение", () => {
-    const permission = {
-      ...seedConfig.permissions[0],
-      startsAt: "2026-03-01T00:00:00Z",
-      expiresAt: "2026-03-15T00:00:00Z",
-      revokedAt: "2026-03-06T00:00:12.345Z",
-    };
-    const config = { ...seedConfig, permissions: [permission, ...seedConfig.permissions.slice(1)] };
-    const period = { startsAt: "2026-03-07T00:00:00.000Z", expiresAt: "2026-03-20T00:00:00.000Z" };
-    const before = new Date("2026-03-06T00:00:12.344Z");
-    expect(updatePermissionPeriod(config, "p1", period, before)).toEqual({
-      status: "changed",
-      config: {
-        ...config,
-        permissions: [{ ...permission, ...period }, ...config.permissions.slice(1)],
-      },
-    });
-    for (const at of [
-      new Date(permission.revokedAt),
-      new Date("2026-03-20T00:00:00Z"),
-      null,
-      new Date("ошибка"),
-    ]) {
-      expect(updatePermissionPeriod(config, "p1", period, at)).toMatchObject({
+  it.each([
+    { startsAt: "2026-03-01T00:00:00.000Z", expiresAt: "2026-03-05T00:00:00.000Z" },
+    { startsAt: "2026-03-07T00:00:00.000Z", expiresAt: "2026-03-20T00:00:00.000Z" },
+  ])(
+    "сохраняет точный отзыв при изменении срока на %j и блокирует позднее сохранение",
+    (period) => {
+      const permission = {
+        ...seedConfig.permissions[0],
+        startsAt: "2026-03-01T00:00:00Z",
+        expiresAt: "2026-03-15T00:00:00Z",
+        revokedAt: "2026-03-06T00:00:12.345Z",
+      };
+      const config = {
+        ...seedConfig,
+        permissions: [permission, ...seedConfig.permissions.slice(1)],
+      };
+      const before = new Date("2026-03-06T00:00:12.344Z");
+      expect(updatePermissionPeriod(config, "p1", period, before)).toEqual({
+        status: "changed",
+        config: {
+          ...config,
+          permissions: [{ ...permission, ...period }, ...config.permissions.slice(1)],
+        },
+      });
+      for (const at of [
+        new Date(permission.revokedAt),
+        new Date("2026-03-20T00:00:00Z"),
+        null,
+        new Date("ошибка"),
+      ]) {
+        expect(updatePermissionPeriod(config, "p1", period, at)).toMatchObject({
+          status: "invalid",
+          config,
+        });
+      }
+      expect(updatePermissionPeriod(config, "p1", {}, before)).toMatchObject({
         status: "invalid",
         config,
       });
-    }
-    expect(updatePermissionPeriod(config, "p1", {}, before)).toMatchObject({
-      status: "invalid",
-      config,
-    });
-    expect(
-      addPermission(config, permission.subject, permission.serviceId, permission),
-    ).toMatchObject({ status: "exists", config });
-  });
+      expect(
+        addPermission(config, permission.subject, permission.serviceId, permission),
+      ).toMatchObject({ status: "exists", config });
+    },
+  );
   it("меняет только срок выбранной записи и позволяет вернуть бессрочность", () => {
     const update = (
       config: typeof seedConfig,

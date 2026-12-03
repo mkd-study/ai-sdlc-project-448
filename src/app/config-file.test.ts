@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { parseConfigFile as parseV1 } from "./__fixtures__/config-v1/app/config-file";
+import { parseConfigFile as parseV2 } from "./__fixtures__/config-v2/app/config-file";
 import { CONFIG_VERSION, exportConfig, parseConfigFile } from "./config-file";
 import { seedConfig } from "./seed";
 
@@ -11,6 +13,30 @@ const parseWith = (change: (file: Record<string, any>) => void) => {
 const errorsOf = (result: ReturnType<typeof parseConfigFile>) => (result.ok ? [] : result.errors);
 
 describe("экспорт и импорт конфигурации", () => {
+  it.each([
+    { version: 1, parse: parseV1 },
+    { version: 2, parse: parseV2 },
+  ])("прежний парсер v$version отвергает экспорт v3 целиком", ({ version, parse }) => {
+    expect(parse(JSON.stringify({ version, ...seedConfig }))).toEqual({
+      ok: true,
+      config: seedConfig,
+    });
+    const config = {
+      ...seedConfig,
+      permissions: [
+        {
+          ...seedConfig.permissions[0],
+          startsAt: "2026-03-01T09:00:00.000Z",
+          expiresAt: "2026-03-15T09:00:00.000Z",
+          revokedAt: "2026-03-06T09:00:00.000Z",
+        },
+      ],
+    };
+    expect(parse(exportConfig(config))).toEqual({
+      ok: false,
+      errors: [`Версия формата 3 новее поддерживаемой ${version}`],
+    });
+  });
   it("читает отзыв v3 со смещением и переносит его без потери точности", () => {
     const result = parseWith((file) => {
       file.version = 3;
@@ -197,8 +223,8 @@ describe("проверка файла импорта", () => {
     ]);
   });
 
-  it("отвергает нецелую версию", () => {
-    expect(errorsOf(parseWith((file) => (file.version = "1")))).toEqual([
+  it.each(["1", null, 1.5])("отвергает версию %j без целого числа", (version) => {
+    expect(errorsOf(parseWith((file) => (file.version = version)))).toEqual([
       "Нет поля version с целым числом",
     ]);
   });

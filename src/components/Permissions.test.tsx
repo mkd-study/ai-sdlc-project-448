@@ -1,12 +1,14 @@
 import { MantineProvider } from "@mantine/core";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Config } from "../app";
 import { exportConfig } from "../app/config-file";
 import { seedConfig } from "../app/seed";
 import { STORAGE_KEY } from "../app/storage";
 import { App } from "./App";
+
+afterEach(() => vi.unstubAllEnvs());
 
 const renderApp = () =>
   render(
@@ -53,6 +55,200 @@ const temporaryConfig = (): Config => ({
 });
 
 describe("досрочный отзыв в интерфейсе", () => {
+  it("показывает истёкший срок и отметку будущего отзыва между окончанием и отзывом", async () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(temporaryConfig()));
+    renderApp();
+    fireEvent.change(screen.getByTestId("permission-revoked-at"), {
+      target: { value: "2026-03-20T09:00" },
+    });
+    await userEvent.setup().click(screen.getByTestId("permission-revoke-p6"));
+    await pickAccess("anna", "mail");
+    const row = screen.getByTestId("permission-item-p6");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-15T08:59" },
+    });
+    expect(within(row).getByText("Действует")).toBeInTheDocument();
+    expect(row).toHaveTextContent("Отозвано с 2026-03-20 09:00");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+    for (const [value, status] of [
+      ["2026-03-15T09:00", "Срок истёк"],
+      ["2026-03-17T09:00", "Срок истёк"],
+      ["2026-03-20T09:00", "Отозвано"],
+    ]) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      expect(within(row).getByText(status)).toBeInTheDocument();
+      expect(row).toHaveTextContent("Отозвано с 2026-03-20 09:00");
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+      expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    }
+  });
+  it("после отзыва отклоняет точный повтор и выдаёт новый интервал тому же получателю", async () => {
+    localStorage.setItem(STORAGE_KEY, exportConfig(temporaryConfig()));
+    renderApp();
+    const events = userEvent.setup();
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-06T00:00" },
+    });
+    await events.click(screen.getByTestId("permission-revoke-p6"));
+    const revoked = readExport().permissions;
+    const saved = localStorage.getItem(STORAGE_KEY);
+    await events.selectOptions(screen.getByTestId("permission-subject-select"), "user:anna");
+    await events.selectOptions(screen.getByTestId("permission-service-select"), "mail");
+    fireEvent.change(screen.getByTestId("permission-starts-at"), {
+      target: { value: "2026-03-01T09:00" },
+    });
+    fireEvent.change(screen.getByTestId("permission-expires-at"), {
+      target: { value: "2026-03-15T09:00" },
+    });
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Это разрешение уже выдано");
+    expect(readExport().permissions).toEqual(revoked);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    fireEvent.change(screen.getByTestId("permission-starts-at"), {
+      target: { value: "2026-03-06T00:00" },
+    });
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение выдано");
+    const permissions = readExport().permissions;
+    expect(permissions).toHaveLength(revoked.length + 1);
+    expect(permissions.slice(0, -1)).toEqual(revoked);
+    expect(permissions.at(-1)).toEqual({
+      id: expect.any(String),
+      subject: { type: "user", id: "anna" },
+      serviceId: "mail",
+      startsAt: new Date("2026-03-06T00:00").toISOString(),
+      expiresAt: new Date("2026-03-15T09:00").toISOString(),
+    });
+    await pickAccess("anna", "mail");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(1);
+  });
+  it.each(["импорт", "localStorage"])(
+    "читает v2 через %s, позволяет отозвать и восстанавливает доступ по времени после перезагрузки",
+    async (source) => {
+      const config = temporaryConfig();
+      const previous = JSON.stringify({ version: 2, ...config });
+      if (source === "localStorage") localStorage.setItem(STORAGE_KEY, previous);
+      const view = renderApp();
+      if (source === "импорт") {
+        await upload(previous);
+      }
+      expect(screen.queryByTestId("import-status")?.textContent).toBe(
+        source === "импорт" ? "Конфигурация заменена" : undefined,
+      );
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(
+        source === "импорт" ? exportConfig(config) : previous,
+      );
+      expect(readExport().permissions).toEqual(config.permissions);
+      expect(screen.getByTestId("permission-revoke-p6")).toBeEnabled();
+      expect(screen.queryByTestId("permission-revoke-p1")).not.toBeInTheDocument();
+      await pickAccess("anna", "mail");
+      fireEvent.change(screen.getByTestId("evaluation-time"), {
+        target: { value: "2026-03-06T00:00" },
+      });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      await userEvent.setup().click(screen.getByTestId("permission-revoke-p6"));
+      expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение отозвано");
+      const expected = config.permissions.map((p) =>
+        p.id === "p6" ? { ...p, revokedAt: new Date("2026-03-06T00:00").toISOString() } : p,
+      );
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({
+        version: 3,
+        ...config,
+        permissions: expected,
+      });
+      view.unmount();
+      renderApp();
+      expect(readExport().permissions).toEqual(expected);
+      expect(screen.getByTestId("permission-item-p6")).toBeInTheDocument();
+      expect(screen.queryByTestId("permission-revoke-p6")).not.toBeInTheDocument();
+      await pickAccess("anna", "mail");
+      fireEvent.change(screen.getByTestId("evaluation-time"), {
+        target: { value: "2026-03-05T23:59" },
+      });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+      expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+      for (const value of ["2026-03-06T00:00", "2026-03-07T00:00"]) {
+        fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+        expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+        expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+      }
+    },
+  );
+  it("переносит отзыв из Москвы в UTC через экспорт и импорт без сдвига доступа", async () => {
+    vi.stubEnv("TZ", "Europe/Moscow");
+    localStorage.setItem(STORAGE_KEY, exportConfig(temporaryConfig()));
+    const view = renderApp();
+    fireEvent.change(screen.getByTestId("permission-revoked-at"), {
+      target: { value: "2026-03-06T12:00" },
+    });
+    await userEvent.setup().click(screen.getByTestId("permission-revoke-p6"));
+    expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(
+      "Отозвано с 2026-03-06 12:00",
+    );
+    const exported = readExport();
+    expect(exported.permissions.find(({ id }) => id === "p6")?.revokedAt).toBe(
+      "2026-03-06T09:00:00.000Z",
+    );
+    await pickAccess("anna", "mail");
+    for (const [value, result] of [
+      ["2026-03-06T11:59", "Доступ есть"],
+      ["2026-03-06T12:00", "Доступа нет"],
+    ]) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent(result);
+    }
+    view.unmount();
+    localStorage.clear();
+    vi.stubEnv("TZ", "UTC");
+    renderApp();
+    await upload(JSON.stringify(exported));
+    expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+    expect(screen.getByTestId("permission-item-p6")).toHaveTextContent(
+      "Отозвано с 2026-03-06 09:00",
+    );
+    expect(readExport()).toEqual(exported);
+    await pickAccess("anna", "mail");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-06T08:59" },
+    });
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+    for (const value of ["2026-03-06T09:00", "2026-03-06T09:01"]) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+      expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    }
+  });
+  it.each(
+    ["p1", "p6", "p7"].flatMap((id) => ["", "2026-03-08T02:30"].map((value) => ({ id, value }))),
+  )(
+    "открывает редактор $id при некорректном времени «$value», блокируя только сохранение",
+    async ({ id, value }) => {
+      // В Нью-Йорке 02:30 пропущено при переходе на летнее время.
+      vi.stubEnv("TZ", "America/New_York");
+      const config = temporaryConfig();
+      config.permissions = config.permissions.map((p) =>
+        p.id === "p7" && p.startsAt !== undefined
+          ? { ...p, revokedAt: new Date("2026-03-06T00:00").toISOString() }
+          : p,
+      );
+      localStorage.setItem(STORAGE_KEY, exportConfig(config));
+      renderApp();
+      const saved = localStorage.getItem(STORAGE_KEY);
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      expect(screen.getByTestId("evaluation-time")).toHaveValue(value);
+      expect(screen.getByTestId(`permission-edit-${id}`)).toBeEnabled();
+      await userEvent.setup().click(screen.getByTestId(`permission-edit-${id}`));
+      expect(screen.getByTestId("permission-editor")).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Сохранить срок" })).toBeDisabled();
+      expect(within(screen.getByTestId("permission-editor")).getByRole("alert")).toHaveTextContent(
+        "Укажите корректный момент проверки",
+      );
+      expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
+    },
+  );
   it("переносит отзыв через экспорт, импорт и перезагрузку, атомарно отклоняя ошибочный файл", async () => {
     localStorage.setItem(STORAGE_KEY, exportConfig(temporaryConfig()));
     const view = renderApp();
@@ -86,10 +282,12 @@ describe("досрочный отзыв в интерфейсе", () => {
       target: { value: "2026-03-05T23:59" },
     });
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
-    fireEvent.change(screen.getByTestId("evaluation-time"), {
-      target: { value: "2026-03-06T00:00" },
-    });
-    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+    for (const value of ["2026-03-06T00:00", "2026-03-07T00:00"]) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+      expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+    }
     await upload(JSON.stringify({ version: 1, ...seedConfig }));
     expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
     expect(screen.queryAllByTestId(/^permission-revoke-/)).toHaveLength(0);
@@ -139,7 +337,7 @@ describe("досрочный отзыв в интерфейсе", () => {
     for (const value of ["2026-03-06T00:00", "2026-03-07T00:00", ""]) {
       fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
       expect(screen.getByRole("button", { name: "Сохранить срок" })).toBeDisabled();
-      expect(screen.getByTestId("permission-edit-p6")).toBeDisabled();
+      expect(screen.getByTestId("permission-edit-p6")).toHaveProperty("disabled", value !== "");
       expect(screen.getByTestId("permission-edit-expires-at")).toHaveValue("2026-03-20T09:00");
       expect(within(screen.getByTestId("permission-editor")).getByRole("alert")).toHaveTextContent(
         value ? "разрешение отозвано" : "Укажите корректный момент проверки",

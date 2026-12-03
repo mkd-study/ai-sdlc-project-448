@@ -184,7 +184,7 @@ export const PermissionsPanel = ({
                   variant="default"
                   size="xs"
                   data-testid={`permission-edit-${permission.id}`}
-                  disabled={editErrorOf(permission) !== null}
+                  disabled={statusOf(permission) === "revoked"}
                   title={editErrorOf(permission) ?? undefined}
                   onClick={() => setEditing(permission)}
                 >
