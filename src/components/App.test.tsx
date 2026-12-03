@@ -1,7 +1,7 @@
 import { MantineProvider } from "@mantine/core";
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { exportConfig } from "../app/config-file";
 import { seedConfig } from "../app/seed";
@@ -20,7 +20,134 @@ const pick = async (user: string, service: string) => {
   await events.selectOptions(screen.getByTestId("service-select"), service);
 };
 
+afterEach(() => vi.useRealTimers());
+
 describe("экран расчёта доступа", () => {
+  it("на окончании разрешения другой группы сохраняет фильтр, сотрудника и сервис", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      exportConfig({
+        ...seedConfig,
+        users: [{ ...seedConfig.users[0], groupIds: ["accounting", "support"] }],
+        permissions: [
+          {
+            ...seedConfig.permissions[4],
+            startsAt: new Date(2026, 2, 1, 9).toISOString(),
+            expiresAt: new Date(2026, 2, 15, 9).toISOString(),
+          },
+        ],
+      }),
+    );
+    renderApp();
+    await userEvent.setup().selectOptions(screen.getByTestId("group-filter"), "accounting");
+    await pick("anna", "mail");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-15T08:59" },
+    });
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Группа «Поддержка»");
+    expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(1);
+
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-15T09:00" },
+    });
+
+    expect(screen.getByTestId("evaluation-time")).toHaveValue("2026-03-15T09:00");
+    expect(screen.getByTestId("group-filter")).toHaveValue("accounting");
+    expect(screen.getByTestId("user-select")).toHaveValue("anna");
+    expect(screen.getByTestId("service-select")).toHaveValue("mail");
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+  });
+
+  it("подписывает часовой пояс и объясняет текущую конфигурацию", () => {
+    renderApp();
+    expect(screen.getByLabelText("Момент проверки")).toHaveAttribute("type", "datetime-local");
+    expect(
+      screen.getByText(`Часовой пояс: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Расчёт по текущим разрешениям и составу групп/)).toBeInTheDocument();
+  });
+  it("оставляет постоянный источник после окончания временного", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      exportConfig({
+        ...seedConfig,
+        permissions: [
+          seedConfig.permissions[0],
+          {
+            ...seedConfig.permissions[1],
+            startsAt: new Date(2026, 2, 1, 9).toISOString(),
+            expiresAt: new Date(2026, 2, 15, 9).toISOString(),
+          },
+        ],
+      }),
+    );
+    renderApp();
+    await pick("anna", "ledger");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-01T09:00" },
+    });
+    expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-15T09:00" },
+    });
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(1);
+    expect(screen.getByTestId("access-sources")).toHaveTextContent("Прямое разрешение");
+  });
+  it("пересчитывает групповой доступ на границах и убирает прежний ответ при пустом времени", async () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      exportConfig({
+        ...seedConfig,
+        permissions: [
+          {
+            ...seedConfig.permissions[1],
+            startsAt: new Date(2026, 2, 1, 9).toISOString(),
+            expiresAt: new Date(2026, 2, 15, 9).toISOString(),
+          },
+        ],
+      }),
+    );
+    renderApp();
+    await pick("anna", "ledger");
+    for (const [value, granted] of [
+      ["2026-03-01T08:59", false],
+      ["2026-03-01T09:00", true],
+      ["2026-03-15T08:59", true],
+      ["2026-03-15T09:00", false],
+      ["2026-03-16T09:00", false],
+    ] as const) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      expect(screen.getByTestId("access-result")).toHaveTextContent(
+        granted ? "Доступ есть" : "Доступа нет",
+      );
+      expect(screen.queryByTestId("access-sources")?.textContent ?? null).toBe(
+        granted ? "Группа «Бухгалтерия»" : null,
+      );
+    }
+    fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: "" } });
+    expect(screen.getByTestId("access-result")).toHaveTextContent(
+      "Укажите корректный момент проверки",
+    );
+    expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
+  });
+  it("подставляет локальное время один раз и сохраняет ручной момент при выборе", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date(2026, 2, 1, 9, 0, 42));
+    renderApp();
+    expect(screen.getByTestId("evaluation-time")).toHaveValue("2026-03-01T09:00");
+    vi.setSystemTime(new Date(2026, 2, 1, 9, 1));
+    await pick("anna", "ledger");
+    expect(screen.getByTestId("evaluation-time")).toHaveValue("2026-03-01T09:00");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2020-01-01T12:00" },
+    });
+    await userEvent.setup().selectOptions(screen.getByTestId("group-filter"), "accounting");
+    expect(screen.getByTestId("evaluation-time")).toHaveValue("2020-01-01T12:00");
+    expect(screen.queryByRole("button", { name: "Сейчас" })).not.toBeInTheDocument();
+  });
   it("сохраняет видимого сотрудника и все источники доступа при смене его группы", async () => {
     localStorage.setItem(
       STORAGE_KEY,

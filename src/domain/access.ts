@@ -1,4 +1,13 @@
-import type { Config } from "./model";
+import type { Config, PermissionPeriod } from "./model";
+
+export type PermissionStatus = "permanent" | "scheduled" | "active" | "expired";
+
+export const permissionStatus = (period: PermissionPeriod, at: Date): PermissionStatus => {
+  if (period.startsAt === undefined) return "permanent";
+  if (at.getTime() < Date.parse(period.startsAt)) return "scheduled";
+  if (at.getTime() >= Date.parse(period.expiresAt)) return "expired";
+  return "active";
+};
 
 export type AccessQuery = {
   userId: string;
@@ -16,9 +25,11 @@ export type AccessResult = { granted: boolean; sources: AccessSource[] };
 export const calculateAccess = (config: Config, query: AccessQuery): AccessResult => {
   const user = config.users.find((candidate) => candidate.id === query.userId);
   const groupIds = user?.groupIds ?? [];
-  const forService = config.permissions.filter(
-    (permission) => permission.serviceId === query.serviceId,
-  );
+  const forService = config.permissions.filter((permission) => {
+    if (permission.serviceId !== query.serviceId) return false;
+    const status = permissionStatus(permission, query.at);
+    return status === "permanent" || status === "active";
+  });
 
   const direct: AccessSource[] = forService
     .filter(({ subject }) => subject.type === "user" && subject.id === query.userId)

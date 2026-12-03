@@ -1,12 +1,31 @@
-import { Button, Group, NativeSelect, Paper, Stack, Text, Title } from "@mantine/core";
+import { Button, Group, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useState } from "react";
-import { selectEmployees } from "../app";
-import type { Config, GrantResult, Permission, Subject } from "../app";
+import { browserTimeZone, formatLocalDateTime, periodFromLocal, selectEmployees } from "../app";
+import type {
+  Config,
+  GrantResult,
+  Permission,
+  PermissionPeriod,
+  PermissionStatus,
+  Subject,
+  UpdateResult,
+} from "../app";
+import { PermissionPeriodEditor } from "./PermissionPeriodEditor";
 
 type Props = {
   config: Config;
-  onGrant: (subject: Subject, serviceId: string) => GrantResult;
+  onGrant: (subject: Subject, serviceId: string, period?: PermissionPeriod) => GrantResult;
   onRevoke: (permissionId: string) => void;
+  onUpdate: (permissionId: string, period: PermissionPeriod) => UpdateResult;
+  statusOf: (period: PermissionPeriod) => PermissionStatus | null;
+  evaluationTime: string;
+};
+
+const statusLabels: Record<PermissionStatus, string> = {
+  permanent: "Бессрочно",
+  scheduled: "Ещё не началось",
+  active: "Действует",
+  expired: "Срок истёк",
 };
 
 const subjectName = (subject: Subject, config: Config): string => {
@@ -27,11 +46,24 @@ const toSubject = (value: string): Subject | null => {
   return (type === "user" || type === "group") && id ? { type, id } : null;
 };
 
-export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
+export const PermissionsPanel = ({
+  config,
+  onGrant,
+  onRevoke,
+  onUpdate,
+  statusOf,
+  evaluationTime,
+}: Props) => {
   const [subjectValue, setSubjectValue] = useState("");
   const [groupId, setGroupId] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [message, setMessage] = useState("");
+  const [startsAt, setStartsAt] = useState("");
+  const [expiresAt, setExpiresAt] = useState("");
+  const [editing, setEditing] = useState<Permission | null>(null);
+  if (editing && !config.permissions.includes(editing)) {
+    setEditing(null);
+  }
 
   const storedSubject = toSubject(subjectValue);
   const selection = selectEmployees(
@@ -64,10 +96,18 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
     if (!subject || !selectedServiceId) {
       return;
     }
+    const period = periodFromLocal(startsAt, expiresAt);
+    if (!period.ok) {
+      setMessage(period.error);
+      return;
+    }
+    const result = onGrant(subject, selectedServiceId, period.period);
     setMessage(
-      onGrant(subject, selectedServiceId) === "exists"
-        ? "Это разрешение уже выдано"
-        : "Разрешение выдано",
+      result.status === "invalid"
+        ? result.error
+        : result.status === "exists"
+          ? "Это разрешение уже выдано"
+          : "Разрешение выдано",
     );
   };
 
@@ -77,22 +117,55 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
         <Title order={2} size="h3">
           Разрешения
         </Title>
+        <Text size="sm" c="dimmed">
+          Статусы на момент проверки: {evaluationTime.replace("T", " ") || "не указан"}
+        </Text>
         {config.permissions.map((permission) => (
-          <Group
-            key={permission.id}
-            justify="space-between"
-            data-testid={`permission-item-${permission.id}`}
-          >
-            <Text>{describePermission(permission, config)}</Text>
-            <Button
-              variant="default"
-              size="xs"
-              data-testid={`permission-remove-${permission.id}`}
-              onClick={() => onRevoke(permission.id)}
-            >
-              Удалить
-            </Button>
-          </Group>
+          <Stack key={permission.id} gap="xs" data-testid={`permission-item-${permission.id}`}>
+            <Group justify="space-between" align="flex-start">
+              <Stack gap={0}>
+                <Text>{describePermission(permission, config)}</Text>
+                {permission.startsAt && (
+                  <Text size="sm" c="dimmed">
+                    {formatLocalDateTime(new Date(permission.startsAt)).replace("T", " ")} —{" "}
+                    {formatLocalDateTime(new Date(permission.expiresAt)).replace("T", " ")}{" "}
+                    (окончание не включено)
+                  </Text>
+                )}
+                <Text size="sm" fw={500}>
+                  {statusOf(permission)
+                    ? statusLabels[statusOf(permission)!]
+                    : "Укажите корректный момент проверки"}
+                </Text>
+              </Stack>
+              <Group gap="xs">
+                <Button
+                  variant="default"
+                  size="xs"
+                  data-testid={`permission-edit-${permission.id}`}
+                  onClick={() => setEditing(permission)}
+                >
+                  Изменить срок
+                </Button>
+                <Button
+                  variant="default"
+                  size="xs"
+                  data-testid={`permission-remove-${permission.id}`}
+                  onClick={() => onRevoke(permission.id)}
+                >
+                  Удалить
+                </Button>
+              </Group>
+            </Group>
+            {editing?.id === permission.id && (
+              <PermissionPeriodEditor
+                key={permission.id}
+                permission={editing}
+                onSave={onUpdate}
+                onClose={() => setEditing(null)}
+              />
+            )}
+          </Stack>
         ))}
         <NativeSelect
           label="Группа сотрудников для выдачи"
@@ -142,14 +215,33 @@ export const PermissionsPanel = ({ config, onGrant, onRevoke }: Props) => {
               ...config.services.map((service) => ({ value: service.id, label: service.name })),
             ]}
           />
-          <Button
-            data-testid="permission-add"
-            disabled={!subject || !selectedServiceId}
-            onClick={grant}
-          >
-            Выдать
-          </Button>
         </Group>
+        <Text size="sm" c="dimmed">
+          Срок: оба поля пусты — бессрочно. Часовой пояс: {browserTimeZone()}
+        </Text>
+        <Group grow align="flex-start">
+          <TextInput
+            type="datetime-local"
+            label="Начало действия"
+            data-testid="permission-starts-at"
+            value={startsAt}
+            onChange={(event) => setStartsAt(event.currentTarget.value)}
+          />
+          <TextInput
+            type="datetime-local"
+            label="Окончание действия (не включено)"
+            data-testid="permission-expires-at"
+            value={expiresAt}
+            onChange={(event) => setExpiresAt(event.currentTarget.value)}
+          />
+        </Group>
+        <Button
+          data-testid="permission-add"
+          disabled={!subject || !selectedServiceId}
+          onClick={grant}
+        >
+          Выдать
+        </Button>
         {message && <Text data-testid="permission-message">{message}</Text>}
       </Stack>
     </Paper>

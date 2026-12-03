@@ -1,22 +1,39 @@
 import { useState } from "react";
-import { calculateAccess } from "../domain/access";
-import type { AccessResult } from "../domain/access";
-import type { Config, Subject } from "../domain/model";
+import { calculateAccess, permissionStatus } from "../domain/access";
+import type { AccessResult, PermissionStatus } from "../domain/access";
+import type { Config, PermissionPeriod, Subject } from "../domain/model";
 import { exportConfig, parseConfigFile } from "./config-file";
-import { addPermission, removePermission } from "./permissions";
+import { addPermission, removePermission, updatePermissionPeriod } from "./permissions";
 import { loadConfig, saveConfig } from "./storage";
+import { currentLocalDateTime, parseLocalDateTime } from "./date-time";
 
-export type { AccessResult, AccessSource } from "../domain/access";
-export type { Config, Group, Permission, Service, Subject, User } from "../domain/model";
+export type { AccessResult, AccessSource, PermissionStatus } from "../domain/access";
+export type {
+  Config,
+  Group,
+  Permission,
+  PermissionPeriod,
+  Service,
+  Subject,
+  User,
+} from "../domain/model";
 export { selectEmployees } from "./employee-selection";
+export { browserTimeZone, formatLocalDateTime, periodFromLocal } from "./date-time";
 
-export type GrantResult = "granted" | "exists";
+export type GrantResult =
+  | { status: "changed" | "unchanged" | "exists" | "missing" }
+  | { status: "invalid"; error: string };
+export type UpdateResult = GrantResult;
 export type ImportResult = { ok: true } | { ok: false; errors: string[] };
 
 export type Simulator = {
   config: Config;
-  checkAccess: (userId: string, serviceId: string) => AccessResult;
-  grantPermission: (subject: Subject, serviceId: string) => GrantResult;
+  evaluationTime: string;
+  setEvaluationTime: (value: string) => void;
+  checkAccess: (userId: string, serviceId: string) => AccessResult | null;
+  statusOf: (period: PermissionPeriod) => PermissionStatus | null;
+  grantPermission: (subject: Subject, serviceId: string, period?: PermissionPeriod) => GrantResult;
+  changePermissionPeriod: (permissionId: string, period: PermissionPeriod) => UpdateResult;
   revokePermission: (permissionId: string) => void;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
@@ -28,6 +45,8 @@ export type Simulator = {
 // обращается к хранилищу браузера. Момент расчёта берётся здесь, модуль расчёта часы не читает.
 export const useSimulator = (): Simulator => {
   const [config, setConfig] = useState<Config>(() => loadConfig(window.localStorage));
+  const [evaluationTime, setEvaluationTime] = useState(currentLocalDateTime);
+  const at = parseLocalDateTime(evaluationTime);
 
   const replace = (next: Config): void => {
     setConfig(next);
@@ -36,15 +55,20 @@ export const useSimulator = (): Simulator => {
 
   return {
     config,
+    evaluationTime,
+    setEvaluationTime,
+    statusOf: (period) => (at ? permissionStatus(period, at) : null),
     checkAccess: (userId, serviceId) =>
-      calculateAccess(config, { userId, serviceId, at: new Date() }),
-    grantPermission: (subject, serviceId) => {
-      const next = addPermission(config, subject, serviceId);
-      if (next === config) {
-        return "exists";
-      }
-      replace(next);
-      return "granted";
+      at ? calculateAccess(config, { userId, serviceId, at }) : null,
+    grantPermission: (subject, serviceId, period) => {
+      const result = addPermission(config, subject, serviceId, period);
+      if (result.status === "changed") replace(result.config);
+      return result;
+    },
+    changePermissionPeriod: (permissionId, period) => {
+      const result = updatePermissionPeriod(config, permissionId, period);
+      if (result.status === "changed") replace(result.config);
+      return result;
     },
     revokePermission: (permissionId) => replace(removePermission(config, permissionId)),
     exportJson: () => exportConfig(config),

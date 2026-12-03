@@ -1,18 +1,21 @@
 import type { Config, Group, Permission, Service, User } from "../domain/model";
+import { parsePermissionPeriod } from "../domain/permission-period";
 
 // Формат файла конфигурации (JSON, одинаковый для экспорта, импорта и хранения в браузере):
 //   {
-//     "version": 1,                                   целое число
+//     "version": 2,                                   целое число
 //     "users": [{ "id", "name", "groupIds": [groupId] }],
 //     "groups": [{ "id", "name" }],
 //     "services": [{ "id", "name" }],
 //     "permissions": [{ "id", "subject": { "type": "user" | "group", "id" }, "serviceId" }]
 //   }
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
-// существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются: новые
-// поля добавляются как необязательные, версия растёт только при несовместимой правке.
+// существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются.
+// v2 добавляет парные startsAt/expiresAt в ISO 8601 с явным часовым поясом.
+// Отсутствие обеих границ означает бессрочность. Экспорт сохраняет границы в UTC.
+// Прежние версии без сроков читаются; наличие сроков требует v2.
 
-export const CONFIG_VERSION = 1;
+export const CONFIG_VERSION = 2;
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] };
 
@@ -96,10 +99,16 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
     errors.push(`${where}: тип субъекта должен быть user или group`);
     return null;
   }
+  const period = parsePermissionPeriod(item);
+  if (!period.ok) {
+    errors.push(`${where}: ${period.error}`);
+    return null;
+  }
   return {
     id: readText(item, "id", where, errors),
     subject: { type: subject.type, id: readText(subject, "id", `${where}.subject`, errors) },
     serviceId: readText(item, "serviceId", where, errors),
+    ...period.period,
   };
 };
 
@@ -160,7 +169,13 @@ export const parseConfigFile = (text: string): ParseResult => {
     users: readList(root, "users", errors, readUser),
     groups: readList(root, "groups", errors, readNamed),
     services: readList(root, "services", errors, readNamed),
-    permissions: readList(root, "permissions", errors, readPermission),
+    permissions: readList(root, "permissions", errors, (item, where, issues) => {
+      if (version < 2 && ("startsAt" in item || "expiresAt" in item)) {
+        issues.push(`${where}: поля срока требуют версию 2`);
+        return null;
+      }
+      return readPermission(item, where, issues);
+    }),
   };
   if (errors.length > 0) {
     return { ok: false, errors };

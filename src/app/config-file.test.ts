@@ -11,6 +11,27 @@ const parseWith = (change: (file: Record<string, any>) => void) => {
 const errorsOf = (result: ReturnType<typeof parseConfigFile>) => (result.ok ? [] : result.errors);
 
 describe("экспорт и импорт конфигурации", () => {
+  it("читает временное разрешение v2 и нормализует явное смещение", () => {
+    const result = parseWith((file) => {
+      file.version = 2;
+      file.permissions[0].startsAt = "2026-03-01T12:00:12.345+03:00";
+      file.permissions[0].expiresAt = "2026-03-15T09:00:00Z";
+    });
+    expect(result).toEqual({
+      ok: true,
+      config: {
+        ...seedConfig,
+        permissions: [
+          {
+            ...seedConfig.permissions[0],
+            startsAt: "2026-03-01T09:00:12.345Z",
+            expiresAt: "2026-03-15T09:00:00.000Z",
+          },
+          ...seedConfig.permissions.slice(1),
+        ],
+      },
+    });
+  });
   it("пишет в файл целочисленную версию формата", () => {
     const file = JSON.parse(exportConfig(seedConfig));
 
@@ -41,6 +62,54 @@ describe("экспорт и импорт конфигурации", () => {
 });
 
 describe("проверка файла импорта", () => {
+  it.each([1, 0, -1])(
+    "сохраняет прежние бессрочные данные версии %s и дубли с разными ID",
+    (version) => {
+      const permissions = [
+        ...seedConfig.permissions,
+        { ...seedConfig.permissions[0], id: "another" },
+      ];
+      expect(parseConfigFile(JSON.stringify({ version, ...seedConfig, permissions }))).toEqual({
+        ok: true,
+        config: { ...seedConfig, permissions },
+      });
+    },
+  );
+  it("собирает ошибки сроков разных записей без частичной конфигурации", () => {
+    const result = parseWith((file) => {
+      file.permissions[0].startsAt = "2026-03-01T09:00:00Z";
+      file.permissions[1].expiresAt = "2026-03-01T09:00:00Z";
+    });
+    expect(result).toEqual({
+      ok: false,
+      errors: [
+        "permissions[0]: Укажите обе границы срока",
+        "permissions[1]: Укажите обе границы срока",
+      ],
+    });
+  });
+  it("отклоняет поля срока в прежнем формате вместо потери ограничений", () => {
+    const result = parseWith((file) => {
+      file.version = 1;
+      Object.assign(file.permissions[0], {
+        startsAt: "2026-03-01T09:00:00Z",
+        expiresAt: "2026-03-15T09:00:00Z",
+      });
+    });
+    expect(errorsOf(result)).toEqual(["permissions[0]: поля срока требуют версию 2"]);
+  });
+  it.each([
+    { startsAt: "2026-03-01T09:00:00Z" },
+    { startsAt: null, expiresAt: null },
+    { startsAt: "2026-02-30T09:00:00Z", expiresAt: "2026-03-15T09:00:00Z" },
+    { startsAt: "2026-03-01T09:00", expiresAt: "2026-03-15T09:00" },
+    { startsAt: "2026-03-01T09:00:00Z", expiresAt: "2026-03-01T09:00:00Z" },
+    { startsAt: "2026-03-15T09:00:00Z", expiresAt: "2026-03-01T09:00:00Z" },
+  ])("отклоняет ошибочный срок v2 %j", (period) => {
+    const result = parseWith((file) => Object.assign(file.permissions[0], period));
+    expect(result.ok).toBe(false);
+    expect(errorsOf(result)[0]).toContain("permissions[0]:");
+  });
   it("отвергает текст, который не разбирается как JSON", () => {
     expect(errorsOf(parseConfigFile("{oops"))).toEqual(["Файл не разбирается как JSON"]);
   });

@@ -1,6 +1,6 @@
-import { Container, List, NativeSelect, Paper, Stack, Text, Title } from "@mantine/core";
+import { Container, List, NativeSelect, Paper, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useState } from "react";
-import { selectEmployees, useSimulator } from "../app";
+import { browserTimeZone, selectEmployees, useSimulator } from "../app";
 import type { AccessSource, Config } from "../app";
 import { ConfigTransfer } from "./ConfigTransfer";
 import { PermissionsPanel } from "./PermissionsPanel";
@@ -14,8 +14,18 @@ const describeSource = (source: AccessSource, config: Config): string => {
 };
 
 export const App = () => {
-  const { config, checkAccess, grantPermission, revokePermission, exportJson, importJson } =
-    useSimulator();
+  const {
+    config,
+    checkAccess,
+    grantPermission,
+    revokePermission,
+    changePermissionPeriod,
+    exportJson,
+    importJson,
+    evaluationTime,
+    setEvaluationTime,
+    statusOf,
+  } = useSimulator();
   const [userId, setUserId] = useState("");
   const [groupId, setGroupId] = useState("");
   const [serviceId, setServiceId] = useState("");
@@ -80,10 +90,23 @@ export const App = () => {
             ...config.services.map((service) => ({ value: service.id, label: service.name })),
           ]}
         />
+        <TextInput
+          type="datetime-local"
+          label="Момент проверки"
+          description={`Часовой пояс: ${browserTimeZone()}`}
+          data-testid="evaluation-time"
+          value={evaluationTime}
+          onChange={(event) => setEvaluationTime(event.currentTarget.value)}
+        />
+        <Text size="sm" c="dimmed">
+          Расчёт по текущим разрешениям и составу групп. История изменений не восстанавливается.
+        </Text>
         <Paper withBorder p="md">
           <Text data-testid="access-result" fw={600}>
             {result === null
-              ? "Выберите сотрудника и сервис"
+              ? selection.userId && selectedServiceId
+                ? "Укажите корректный момент проверки"
+                : "Выберите сотрудника и сервис"
               : result.granted
                 ? "Доступ есть"
                 : "Доступа нет"}
@@ -96,7 +119,14 @@ export const App = () => {
             </List>
           )}
         </Paper>
-        <PermissionsPanel config={config} onGrant={grantPermission} onRevoke={revokePermission} />
+        <PermissionsPanel
+          config={config}
+          onGrant={grantPermission}
+          onRevoke={revokePermission}
+          onUpdate={changePermissionPeriod}
+          statusOf={statusOf}
+          evaluationTime={evaluationTime}
+        />
         <ConfigTransfer exportJson={exportJson} onImport={importJson} />
       </Stack>
     </Container>

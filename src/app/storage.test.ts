@@ -27,6 +27,41 @@ describe("хранение конфигурации в браузере", () => 
     expect(loadConfig(storage)).toEqual(seedConfig);
   });
 
+  it("читает v1 без записи и сохраняет истёкший срок в v2", () => {
+    const previous = JSON.stringify({ version: 1, ...seedConfig });
+    storage.setItem(STORAGE_KEY, previous);
+    expect(loadConfig(storage)).toEqual(seedConfig);
+    expect(storage.getItem(STORAGE_KEY)).toBe(previous);
+    const timed = {
+      ...seedConfig,
+      permissions: [
+        {
+          ...seedConfig.permissions[0],
+          startsAt: "2020-03-01T09:00:00.000Z",
+          expiresAt: "2020-03-15T09:00:00.000Z",
+        },
+        ...seedConfig.permissions.slice(1),
+      ],
+    };
+    saveConfig(storage, timed);
+    expect(JSON.parse(storage.getItem(STORAGE_KEY)!).version).toBe(2);
+    expect(loadConfig(storage)).toEqual(timed);
+  });
+
+  it("не выбрасывает исключения при недоступном хранилище", () => {
+    const unavailable = {
+      ...storage,
+      getItem: () => {
+        throw new Error("Чтение запрещено");
+      },
+      setItem: () => {
+        throw new Error("Запись запрещена");
+      },
+    };
+    expect(loadConfig(unavailable)).toEqual(seedConfig);
+    expect(() => saveConfig(unavailable, seedConfig)).not.toThrow();
+  });
+
   it("возвращает сохранённую конфигурацию", () => {
     const changed = { ...seedConfig, permissions: seedConfig.permissions.slice(1) };
     saveConfig(storage, changed);

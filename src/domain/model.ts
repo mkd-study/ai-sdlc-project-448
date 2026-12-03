@@ -6,7 +6,11 @@ export type Service = { id: string; name: string };
 
 export type Subject = { type: "user" | "group"; id: string };
 
-export type Permission = { id: string; subject: Subject; serviceId: string };
+export type PermissionPeriod =
+  | { startsAt?: undefined; expiresAt?: undefined }
+  | { startsAt: string; expiresAt: string };
+
+export type Permission = { id: string; subject: Subject; serviceId: string } & PermissionPeriod;
 
 export type Config = {
   users: User[];
