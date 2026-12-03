@@ -3,7 +3,8 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Config } from "../app";
-import { exportConfig } from "../app/config-file";
+import { legacyConfig } from "../app/__fixtures__/legacy-config";
+import { exportConfig, parseConfigFile } from "../app/config-file";
 import { seedConfig } from "../app/seed";
 import { STORAGE_KEY } from "../app/storage";
 import { App } from "./App";
@@ -39,6 +40,7 @@ const temporaryConfig = (): Config => ({
     ...seedConfig.permissions,
     {
       id: "p6",
+      issuanceId: "test:p6",
       subject: { type: "user", id: "anna" },
       serviceId: "mail",
       startsAt: new Date("2026-03-01T09:00").toISOString(),
@@ -46,6 +48,7 @@ const temporaryConfig = (): Config => ({
     },
     {
       id: "p7",
+      issuanceId: "test:p7",
       subject: { type: "user", id: "boris" },
       serviceId: "ledger",
       startsAt: new Date("2026-03-01T09:00").toISOString(),
@@ -57,7 +60,7 @@ const temporaryConfig = (): Config => ({
 describe("объяснение импортированной конфигурации", () => {
   it("объясняет все разрешения v1 как бессрочные активные на прошлый и будущий моменты", async () => {
     renderApp();
-    await upload(JSON.stringify({ version: 1, ...seedConfig }));
+    await upload(JSON.stringify({ version: 1, ...legacyConfig(seedConfig) }));
     expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
     await pickAccess("anna", "ledger");
     for (const value of ["2020-01-01T00:00", "2040-01-01T00:00"]) {
@@ -74,7 +77,7 @@ describe("объяснение импортированной конфигура
       expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(2);
     }
   });
-  it("показывает точные даты v3 и сохраняет объяснение при ошибочном импорте", async () => {
+  it("показывает точные даты v4 и сохраняет объяснение при ошибочном импорте", async () => {
     vi.stubEnv("TZ", "Europe/Moscow");
     const config = temporaryConfig();
     config.permissions = config.permissions.map((p) =>
@@ -97,7 +100,7 @@ describe("объяснение импортированной конфигура
     for (const invalid of [{ revokedAt: null }, { serviceId: "missing" }]) {
       await upload(
         JSON.stringify({
-          version: 3,
+          version: 4,
           ...config,
           permissions: config.permissions.map((p) => (p.id === "p6" ? { ...p, ...invalid } : p)),
         }),
@@ -203,6 +206,7 @@ describe("досрочный отзыв в интерфейсе", () => {
     config.permissions.push({
       ...config.permissions[5],
       id: "group-timed",
+      issuanceId: "test:group-timed",
       subject: { type: "group", id: "accounting" },
     });
     localStorage.setItem(STORAGE_KEY, exportConfig(config));
@@ -275,7 +279,7 @@ describe("досрочный отзыв в интерфейсе", () => {
       expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
     }
   });
-  it("после отзыва отклоняет точный повтор и выдаёт новый интервал тому же получателю", async () => {
+  it("после отзыва выдаёт независимый точный повтор и блокирует следующий дубль", async () => {
     localStorage.setItem(STORAGE_KEY, exportConfig(temporaryConfig()));
     renderApp();
     const events = userEvent.setup();
@@ -284,7 +288,6 @@ describe("досрочный отзыв в интерфейсе", () => {
     });
     await events.click(screen.getByTestId("permission-revoke-p6"));
     const revoked = readExport().permissions;
-    const saved = localStorage.getItem(STORAGE_KEY);
     await events.selectOptions(screen.getByTestId("permission-subject-select"), "user:anna");
     await events.selectOptions(screen.getByTestId("permission-service-select"), "mail");
     fireEvent.change(screen.getByTestId("permission-starts-at"), {
@@ -294,22 +297,22 @@ describe("досрочный отзыв в интерфейсе", () => {
       target: { value: "2026-03-15T09:00" },
     });
     await events.click(screen.getByTestId("permission-add"));
-    expect(screen.getByTestId("permission-message")).toHaveTextContent("Это разрешение уже выдано");
-    expect(readExport().permissions).toEqual(revoked);
-    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
-    fireEvent.change(screen.getByTestId("permission-starts-at"), {
-      target: { value: "2026-03-06T00:00" },
-    });
-    await events.click(screen.getByTestId("permission-add"));
     expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение выдано");
+    const granted = readExport().permissions;
+    const saved = localStorage.getItem(STORAGE_KEY);
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Это разрешение уже выдано");
+    expect(readExport().permissions).toEqual(granted);
+    expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
     const permissions = readExport().permissions;
     expect(permissions).toHaveLength(revoked.length + 1);
     expect(permissions.slice(0, -1)).toEqual(revoked);
     expect(permissions.at(-1)).toEqual({
       id: expect.any(String),
+      issuanceId: expect.any(String),
       subject: { type: "user", id: "anna" },
       serviceId: "mail",
-      startsAt: new Date("2026-03-06T00:00").toISOString(),
+      startsAt: new Date("2026-03-01T09:00").toISOString(),
       expiresAt: new Date("2026-03-15T09:00").toISOString(),
     });
     await pickAccess("anna", "mail");
@@ -319,8 +322,10 @@ describe("досрочный отзыв в интерфейсе", () => {
   it.each(["импорт", "localStorage"])(
     "читает v2 через %s, позволяет отозвать и восстанавливает доступ по времени после перезагрузки",
     async (source) => {
-      const config = temporaryConfig();
-      const previous = JSON.stringify({ version: 2, ...config });
+      const previous = JSON.stringify({ version: 2, ...legacyConfig(temporaryConfig()) });
+      const parsed = parseConfigFile(previous);
+      if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+      const config = parsed.config;
       if (source === "localStorage") localStorage.setItem(STORAGE_KEY, previous);
       const view = renderApp();
       if (source === "импорт") {
@@ -329,8 +334,9 @@ describe("досрочный отзыв в интерфейсе", () => {
       expect(screen.queryByTestId("import-status")?.textContent).toBe(
         source === "импорт" ? "Конфигурация заменена" : undefined,
       );
-      expect(localStorage.getItem(STORAGE_KEY)).toBe(
-        source === "импорт" ? exportConfig(config) : previous,
+      const saved = localStorage.getItem(STORAGE_KEY)!;
+      expect(source === "импорт" ? JSON.parse(saved).config : saved).toEqual(
+        source === "импорт" ? JSON.parse(exportConfig(config)) : previous,
       );
       expect(readExport().permissions).toEqual(config.permissions);
       expect(screen.getByTestId("permission-revoke-p6")).toBeEnabled();
@@ -345,8 +351,8 @@ describe("досрочный отзыв в интерфейсе", () => {
       const expected = config.permissions.map((p) =>
         p.id === "p6" ? { ...p, revokedAt: new Date("2026-03-06T00:00").toISOString() } : p,
       );
-      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual({
-        version: 3,
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).config).toEqual({
+        version: 4,
         ...config,
         permissions: expected,
       });
@@ -480,7 +486,7 @@ describe("досрочный отзыв в интерфейсе", () => {
       expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
       expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
     }
-    await upload(JSON.stringify({ version: 1, ...seedConfig }));
+    await upload(JSON.stringify({ version: 1, ...legacyConfig(seedConfig) }));
     expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
     expect(screen.queryAllByTestId(/^permission-revoke-/)).toHaveLength(0);
     await pickAccess("anna", "ledger");
@@ -562,6 +568,7 @@ describe("досрочный отзыв в интерфейсе", () => {
       config.permissions.push({
         ...direct,
         id: "other",
+        issuanceId: "test:other",
         subject:
           kind === "group" ? { type: "group", id: "accounting" } : { type: "user", id: "anna" },
       });
@@ -711,7 +718,7 @@ describe("редактирование разрешений", () => {
     expect(screen.getByTestId("permission-subject-select")).toHaveValue("user:anna");
     expect(screen.getByTestId("permission-service-select")).toHaveValue("mail");
     const expected = {
-      version: 3,
+      version: 4,
       ...seedConfig,
       permissions: [
         ...seedConfig.permissions,
@@ -797,6 +804,7 @@ describe("редактирование разрешений", () => {
         {
           ...seedConfig.permissions[0],
           id: "timed",
+          issuanceId: "test:timed",
           startsAt: new Date(2026, 2, 1, 9).toISOString(),
           expiresAt: new Date(2026, 2, 15, 9).toISOString(),
         },
@@ -818,7 +826,7 @@ describe("редактирование разрешений", () => {
     await events.click(screen.getByRole("button", { name: "Сохранить срок" }));
     expect(screen.getByRole("alert")).toHaveTextContent("Это разрешение уже выдано");
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
-    expect(readExport()).toEqual({ version: 3, ...timed });
+    expect(readExport()).toEqual({ version: 4, ...timed });
   });
   it("редактирует срок выбранного разрешения и возвращает бессрочность", async () => {
     renderApp();
@@ -852,7 +860,7 @@ describe("редактирование разрешений", () => {
     fireEvent.change(screen.getByTestId("permission-edit-starts-at"), { target: { value: "" } });
     fireEvent.change(screen.getByTestId("permission-edit-expires-at"), { target: { value: "" } });
     await events.click(screen.getByRole("button", { name: "Сохранить срок" }));
-    expect(readExport()).toEqual({ version: 3, ...seedConfig });
+    expect(readExport()).toEqual({ version: 4, ...seedConfig });
   });
   it.each(["user:anna", "group:accounting"])(
     "выдаёт временное разрешение %s рядом с постоянным",
@@ -1003,11 +1011,16 @@ describe("редактирование разрешений", () => {
     expect(screen.getByText("Группа «Бухгалтерия»: Почта")).toBeInTheDocument();
     const granted = readExport();
     expect(granted).toEqual({
-      version: 3,
+      version: 4,
       ...config,
       permissions: [
         ...config.permissions,
-        { id: expect.any(String), subject: { type: "group", id: "accounting" }, serviceId: "mail" },
+        {
+          id: expect.any(String),
+          issuanceId: expect.any(String),
+          subject: { type: "group", id: "accounting" },
+          serviceId: "mail",
+        },
       ],
     });
     expect(screen.getByLabelText("Кому выдать")).toHaveValue("group:accounting");
@@ -1062,11 +1075,16 @@ describe("редактирование разрешений", () => {
     expect(screen.getByText("Анна Белова: Почта")).toBeInTheDocument();
     expect(screen.getAllByTestId(/^permission-item-/)).toHaveLength(6);
     expect(readExport()).toEqual({
-      version: 3,
+      version: 4,
       ...config,
       permissions: [
         ...config.permissions,
-        { id: expect.any(String), subject: { type: "user", id: "anna" }, serviceId: "mail" },
+        {
+          id: expect.any(String),
+          issuanceId: expect.any(String),
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+        },
       ],
     });
     expect(filter).toHaveValue("accounting");
@@ -1231,7 +1249,7 @@ describe("импорт конфигурации", () => {
     expect(screen.getByTestId("evaluation-time")).toHaveValue("2020-03-10T12:00");
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
     expect(screen.queryByTestId("access-sources")).not.toBeInTheDocument();
-    expect(readExport()).toEqual({ version: 3, ...imported });
+    expect(readExport()).toEqual({ version: 4, ...imported });
   });
 
   it("сохраняет все данные при ошибке срока и читает v1 на любой выбранный момент", async () => {
@@ -1249,7 +1267,7 @@ describe("импорт конфигурации", () => {
     expect(await screen.findByTestId("import-error")).toHaveTextContent("permissions[0]:");
     expect(readExport()).toEqual(before);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
-    await upload(JSON.stringify({ version: 1, ...seedConfig }));
+    await upload(JSON.stringify({ version: 1, ...legacyConfig(seedConfig) }));
     expect(await screen.findByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
     expect(screen.getByTestId("evaluation-time")).toHaveValue("2020-01-01T12:00");
     expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
@@ -1292,11 +1310,12 @@ describe("импорт конфигурации", () => {
       expect(screen.getByTestId("permission-add")).toBeEnabled();
       await events.click(screen.getByTestId("permission-add"));
       expect(readExport()).toEqual({
-        version: 3,
+        version: 4,
         ...imported,
         permissions: [
           {
             id: expect.any(String),
+            issuanceId: expect.any(String),
             subject: { type: "group", id: "accounting" },
             serviceId: "mail",
           },
@@ -1349,13 +1368,18 @@ describe("импорт конфигурации", () => {
       await events.selectOptions(screen.getByLabelText("Группа сотрудников для выдачи"), "support");
       await events.selectOptions(screen.getByLabelText("Кому выдать"), recipient);
       await events.selectOptions(screen.getByLabelText("К какому сервису"), "mail");
-      const broken = {
+      const broken: Config = {
         ...seedConfig,
         permissions: [
-          { id: "broken", subject: { type: "user", id: "missing" }, serviceId: "mail" },
+          {
+            id: "broken",
+            issuanceId: "test:broken",
+            subject: { type: "user", id: "missing" },
+            serviceId: "mail",
+          },
         ],
       };
-      await upload(JSON.stringify({ version: 1, ...broken }));
+      await upload(JSON.stringify({ version: 1, ...legacyConfig(broken) }));
       await screen.findByTestId("import-error");
       expect(screen.getByLabelText("Группа сотрудников для проверки")).toHaveValue("accounting");
       expect(screen.getByLabelText("Группа сотрудников для выдачи")).toHaveValue("support");
@@ -1365,9 +1389,7 @@ describe("импорт конфигурации", () => {
       expect(screen.getByLabelText("К какому сервису")).toHaveValue("mail");
       expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
       expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
-      expect(decodeURIComponent(screen.getByTestId("export-link").getAttribute("href") ?? "")).toBe(
-        `data:application/json;charset=utf-8,${saved}`,
-      );
+      expect(readExport()).toEqual(JSON.parse(saved));
     },
   );
 
@@ -1526,7 +1548,9 @@ describe("импорт конфигурации", () => {
     const items = screen.getAllByTestId(/^permission-item-/);
     expect(items).toHaveLength(1);
     expect(within(items[0]).getByText(/Поддержка/)).toBeInTheDocument();
-    expect(localStorage.getItem(STORAGE_KEY)).toBe(exportConfig(imported));
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).config).toEqual(
+      JSON.parse(exportConfig(imported)),
+    );
   });
 
   it("отвергает некорректный файл, показывает причину и не меняет конфигурацию", async () => {

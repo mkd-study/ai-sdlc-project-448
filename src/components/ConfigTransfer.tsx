@@ -9,14 +9,20 @@ type Props = {
 
 export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
   const [errors, setErrors] = useState<string[]>([]);
-  const [imported, setImported] = useState(false);
+  const [imported, setImported] = useState<string | null>(null);
 
   const handleFile = async (file: File | undefined) => {
     if (!file) {
       return;
     }
     const result = onImport(await file.text());
-    setImported(result.ok);
+    setImported(
+      result.ok
+        ? result.preservedRevocations > 0
+          ? `Конфигурация загружена. Ранее отозванные разрешения не восстановлены: ${result.preservedRevocations}`
+          : "Конфигурация заменена"
+        : null,
+    );
     setErrors(result.ok ? [] : result.errors);
   };
 
@@ -47,7 +53,7 @@ export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
             }}
           />
         </Group>
-        {imported && <Text data-testid="import-status">Конфигурация заменена</Text>}
+        {imported && <Text data-testid="import-status">{imported}</Text>}
         {errors.length > 0 && (
           <Alert
             color="red"

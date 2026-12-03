@@ -17,10 +17,25 @@ const config: Config = {
     { id: "mail", name: "Почта" },
   ],
   permissions: [
-    { id: "p1", subject: { type: "user", id: "boris" }, serviceId: "ledger" },
-    { id: "p2", subject: { type: "group", id: "accounting" }, serviceId: "ledger" },
-    { id: "p3", subject: { type: "group", id: "support" }, serviceId: "mail" },
-    { id: "p4", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+    {
+      id: "p1",
+      issuanceId: "test:p1",
+      subject: { type: "user", id: "boris" },
+      serviceId: "ledger",
+    },
+    {
+      id: "p2",
+      issuanceId: "test:p2",
+      subject: { type: "group", id: "accounting" },
+      serviceId: "ledger",
+    },
+    {
+      id: "p3",
+      issuanceId: "test:p3",
+      subject: { type: "group", id: "support" },
+      serviceId: "mail",
+    },
+    { id: "p4", issuanceId: "test:p4", subject: { type: "user", id: "anna" }, serviceId: "mail" },
   ],
 };
 
@@ -77,20 +92,59 @@ describe("объяснение доступа", () => {
       ...config,
       users: [{ id: "anna", name: "Анна", groupIds: ["support", "accounting", "support"] }],
       permissions: [
-        { id: "g1", subject: { type: "group", id: "support" }, serviceId: "mail", ...period },
+        {
+          id: "g1",
+          issuanceId: "test:g1",
+          subject: { type: "group", id: "support" },
+          serviceId: "mail",
+          ...period,
+        },
         {
           id: "d1",
+          issuanceId: "test:d1",
           subject: { type: "user", id: "anna" },
           serviceId: "mail",
           ...period,
           revokedAt: "2026-03-05T12:00:12.345Z",
         },
-        { id: "g2", subject: { type: "group", id: "accounting" }, serviceId: "mail", ...pending },
-        { id: "d2", subject: { type: "user", id: "anna" }, serviceId: "mail", ...expired },
-        { id: "d3", subject: { type: "user", id: "anna" }, serviceId: "mail" },
-        { id: "other-user", subject: { type: "user", id: "boris" }, serviceId: "mail" },
-        { id: "other-group", subject: { type: "group", id: "outsiders" }, serviceId: "mail" },
-        { id: "other-service", subject: { type: "user", id: "anna" }, serviceId: "ledger" },
+        {
+          id: "g2",
+          issuanceId: "test:g2",
+          subject: { type: "group", id: "accounting" },
+          serviceId: "mail",
+          ...pending,
+        },
+        {
+          id: "d2",
+          issuanceId: "test:d2",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+          ...expired,
+        },
+        {
+          id: "d3",
+          issuanceId: "test:d3",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+        },
+        {
+          id: "other-user",
+          issuanceId: "test:other-user",
+          subject: { type: "user", id: "boris" },
+          serviceId: "mail",
+        },
+        {
+          id: "other-group",
+          issuanceId: "test:other-group",
+          subject: { type: "group", id: "outsiders" },
+          serviceId: "mail",
+        },
+        {
+          id: "other-service",
+          issuanceId: "test:other-service",
+          subject: { type: "user", id: "anna" },
+          serviceId: "ledger",
+        },
       ],
     };
     expect(
@@ -147,6 +201,7 @@ describe("calculateAccess", () => {
       ] as const) {
         const permission = {
           id: "timed",
+          issuanceId: "test:timed",
           subject,
           serviceId: "mail",
           startsAt: "2026-12-10T00:00:00Z",
@@ -168,16 +223,34 @@ describe("calculateAccess", () => {
     const timed: Config = {
       ...config,
       permissions: [
-        { id: "g", subject: { type: "group", id: "support" }, serviceId: "mail", ...period },
-        { id: "d1", subject: { type: "user", id: "anna" }, serviceId: "mail", ...period },
+        {
+          id: "g",
+          issuanceId: "test:g",
+          subject: { type: "group", id: "support" },
+          serviceId: "mail",
+          ...period,
+        },
+        {
+          id: "d1",
+          issuanceId: "test:d1",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+          ...period,
+        },
         {
           id: "d2",
+          issuanceId: "test:d2",
           subject: { type: "user", id: "anna" },
           serviceId: "mail",
           ...period,
           expiresAt: "2026-03-16T00:00:00Z",
         },
-        { id: "permanent", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+        {
+          id: "permanent",
+          issuanceId: "test:permanent",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+        },
       ],
     };
     const query = { userId: "anna", serviceId: "mail", at: new Date("2026-03-06T00:00:00Z") };
@@ -272,12 +345,13 @@ describe("calculateAccess", () => {
       permissions: [
         {
           id: "g",
+          issuanceId: "test:g",
           subject: { type: "group", id: "support" },
           serviceId: "mail",
           startsAt: "2026-03-01T09:00:00Z",
           expiresAt: "2026-03-15T09:00:00Z",
         },
-        { id: "d", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+        { id: "d", issuanceId: "test:d", subject: { type: "user", id: "anna" }, serviceId: "mail" },
       ],
     };
     const query = {
@@ -312,10 +386,32 @@ describe("calculateAccess", () => {
     const timed: Config = {
       ...config,
       permissions: [
-        { id: "g2", subject: { type: "group", id: "support" }, serviceId: "mail", ...period },
-        { id: "d2", subject: { type: "user", id: "anna" }, serviceId: "mail", ...period },
-        { id: "g1", subject: { type: "group", id: "accounting" }, serviceId: "mail" },
-        { id: "d1", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+        {
+          id: "g2",
+          issuanceId: "test:g2",
+          subject: { type: "group", id: "support" },
+          serviceId: "mail",
+          ...period,
+        },
+        {
+          id: "d2",
+          issuanceId: "test:d2",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+          ...period,
+        },
+        {
+          id: "g1",
+          issuanceId: "test:g1",
+          subject: { type: "group", id: "accounting" },
+          serviceId: "mail",
+        },
+        {
+          id: "d1",
+          issuanceId: "test:d1",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+        },
       ],
     };
 
@@ -342,6 +438,7 @@ describe("calculateAccess", () => {
       permissions: [
         {
           id: "old",
+          issuanceId: "test:old",
           subject: { type: "group", id: "support" },
           serviceId: "mail",
           startsAt: "2026-03-01T00:00:00Z",
@@ -349,12 +446,18 @@ describe("calculateAccess", () => {
         },
         {
           id: "next",
+          issuanceId: "test:next",
           subject: { type: "group", id: "support" },
           serviceId: "mail",
           startsAt: "2026-03-15T00:00:00Z",
           expiresAt: "2026-03-29T00:00:00Z",
         },
-        { id: "permanent", subject: { type: "user", id: "anna" }, serviceId: "mail" },
+        {
+          id: "permanent",
+          issuanceId: "test:permanent",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+        },
       ],
     };
     const query = { userId: "anna", serviceId: "mail", at: new Date("2026-03-15T00:00:00Z") };
@@ -378,8 +481,20 @@ describe("calculateAccess", () => {
     const timed: Config = {
       ...config,
       permissions: [
-        { id: "g", subject: { type: "group", id: "support" }, serviceId: "mail", ...period },
-        { id: "d", subject: { type: "user", id: "anna" }, serviceId: "mail", ...period },
+        {
+          id: "g",
+          issuanceId: "test:g",
+          subject: { type: "group", id: "support" },
+          serviceId: "mail",
+          ...period,
+        },
+        {
+          id: "d",
+          issuanceId: "test:d",
+          subject: { type: "user", id: "anna" },
+          serviceId: "mail",
+          ...period,
+        },
       ],
     };
     const before = structuredClone(timed);

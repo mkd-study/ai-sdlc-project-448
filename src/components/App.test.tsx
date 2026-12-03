@@ -40,6 +40,7 @@ describe("экран расчёта доступа", () => {
           {
             ...seedConfig.permissions[0],
             id: "p6",
+            issuanceId: "test:p6",
             ...period,
             revokedAt: new Date("2026-12-08T00:00").toISOString(),
           },
@@ -126,6 +127,7 @@ describe("экран расчёта доступа", () => {
           {
             ...seedConfig.permissions[0],
             id: "p6",
+            issuanceId: "test:p6",
             startsAt: "2026-03-01T09:00:00Z",
             expiresAt: "2026-03-15T09:00:00Z",
             revokedAt: "2026-03-06T09:00:12.345Z",
@@ -133,12 +135,14 @@ describe("экран расчёта доступа", () => {
           {
             ...seedConfig.permissions[0],
             id: "p7",
+            issuanceId: "test:p7",
             startsAt: "2026-03-10T09:00:00Z",
             expiresAt: "2026-03-20T09:00:00Z",
           },
           {
             ...seedConfig.permissions[0],
             id: "p8",
+            issuanceId: "test:p8",
             startsAt: "2026-02-01T09:00:00Z",
             expiresAt: "2026-03-01T09:00:00Z",
           },
@@ -191,6 +195,7 @@ describe("экран расчёта доступа", () => {
           {
             ...seedConfig.permissions[0],
             id: "p6",
+            issuanceId: "test:p6",
             startsAt: "2026-03-01T09:00:00Z",
             expiresAt: "2026-03-15T09:00:00Z",
             revokedAt: "2026-03-06T09:00:12.345Z",
@@ -353,7 +358,12 @@ describe("экран расчёта доступа", () => {
         permissions: [
           seedConfig.permissions[0],
           seedConfig.permissions[1],
-          { id: "extra", subject: { type: "group", id: "support" }, serviceId: "ledger" },
+          {
+            id: "extra",
+            issuanceId: "test:extra",
+            subject: { type: "group", id: "support" },
+            serviceId: "ledger",
+          },
         ],
       }),
     );

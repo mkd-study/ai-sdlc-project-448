@@ -1,3 +1,5 @@
+import { legacyConfig } from "./__fixtures__/legacy-config";
+import { parseConfigFile as parseV3 } from "./__fixtures__/config-v3/app/config-file";
 import { describe, expect, it } from "vitest";
 import { parseConfigFile as parseV1 } from "./__fixtures__/config-v1/app/config-file";
 import { parseConfigFile as parseV2 } from "./__fixtures__/config-v2/app/config-file";
@@ -7,6 +9,8 @@ import { seedConfig } from "./seed";
 const parseWith = (change: (file: Record<string, any>) => void) => {
   const file = JSON.parse(exportConfig(seedConfig));
   change(file);
+  if (file.version < 4)
+    file.permissions = file.permissions.map(({ issuanceId: _id, ...p }: any) => p);
   return parseConfigFile(JSON.stringify(file));
 };
 
@@ -16,10 +20,11 @@ describe("экспорт и импорт конфигурации", () => {
   it.each([
     { version: 1, parse: parseV1 },
     { version: 2, parse: parseV2 },
-  ])("прежний парсер v$version отвергает экспорт v3 целиком", ({ version, parse }) => {
-    expect(parse(JSON.stringify({ version, ...seedConfig }))).toEqual({
+    { version: 3, parse: parseV3 },
+  ])("прежний парсер v$version отвергает экспорт v4 целиком", ({ version, parse }) => {
+    expect(parse(JSON.stringify({ version, ...legacyConfig(seedConfig) }))).toEqual({
       ok: true,
-      config: seedConfig,
+      config: legacyConfig(seedConfig),
     });
     const config = {
       ...seedConfig,
@@ -34,7 +39,7 @@ describe("экспорт и импорт конфигурации", () => {
     };
     expect(parse(exportConfig(config))).toEqual({
       ok: false,
-      errors: [`Версия формата 3 новее поддерживаемой ${version}`],
+      errors: [`Версия формата 4 новее поддерживаемой ${version}`],
     });
   });
   it("читает отзыв v3 со смещением и переносит его без потери точности", () => {
@@ -50,11 +55,13 @@ describe("экспорт и импорт конфигурации", () => {
     if (!result.ok) return;
     expect(result.config.permissions[0]).toEqual({
       ...seedConfig.permissions[0],
+      issuanceId:
+        'legacy:["p1","user","anna","ledger","2026-03-01T09:00:00.000Z","2026-03-15T09:00:00.000Z"]',
       startsAt: "2026-03-01T09:00:00.000Z",
       expiresAt: "2026-03-15T09:00:00.000Z",
       revokedAt: "2026-03-06T09:00:12.345Z",
     });
-    expect(JSON.parse(exportConfig(result.config)).version).toBe(3);
+    expect(JSON.parse(exportConfig(result.config)).version).toBe(4);
     expect(parseConfigFile(exportConfig(result.config))).toEqual(result);
   });
   it("читает временное разрешение v2 и нормализует явное смещение", () => {
@@ -70,6 +77,8 @@ describe("экспорт и импорт конфигурации", () => {
         permissions: [
           {
             ...seedConfig.permissions[0],
+            issuanceId:
+              'legacy:["p1","user","anna","ledger","2026-03-01T09:00:12.345Z","2026-03-15T09:00:00.000Z"]',
             startsAt: "2026-03-01T09:00:12.345Z",
             expiresAt: "2026-03-15T09:00:00.000Z",
           },
@@ -163,9 +172,17 @@ describe("проверка файла импорта", () => {
     (version) => {
       const permissions = [
         ...seedConfig.permissions,
-        { ...seedConfig.permissions[0], id: "another" },
+        {
+          ...seedConfig.permissions[0],
+          id: "another",
+          issuanceId: 'legacy:["another","user","anna","ledger",null,null]',
+        },
       ];
-      expect(parseConfigFile(JSON.stringify({ version, ...seedConfig, permissions }))).toEqual({
+      expect(
+        parseConfigFile(
+          JSON.stringify({ version, ...legacyConfig({ ...seedConfig, permissions }) }),
+        ),
+      ).toEqual({
         ok: true,
         config: { ...seedConfig, permissions },
       });
@@ -291,4 +308,105 @@ describe("проверка файла импорта", () => {
 
     expect(errorsOf(result)).toHaveLength(2);
   });
+});
+
+it("экспортирует v4 и сохраняет идентичность при повторном разборе", () => {
+  const config = {
+    ...seedConfig,
+    permissions: [{ ...seedConfig.permissions[0], issuanceId: "new:contract" }],
+  };
+  const exported = exportConfig(config);
+  expect(JSON.parse(exported).version).toBe(4);
+  expect(parseConfigFile(exported)).toEqual({ ok: true, config });
+});
+
+it("узнаёт старую выдачу повторно по нормализованному кортежу без отзыва", () => {
+  const file = {
+    version: 3,
+    ...seedConfig,
+    permissions: [
+      {
+        id: "p1",
+        subject: { type: "user", id: "anna" },
+        serviceId: "ledger",
+        startsAt: "2026-03-01T12:00:00+03:00",
+        expiresAt: "2026-03-15T09:00:00Z",
+      },
+    ],
+  };
+  const first = parseConfigFile(JSON.stringify(file));
+  expect(first.ok).toBe(true);
+  if (!first.ok) return;
+  expect(first.config.permissions[0].issuanceId).toBe(
+    'legacy:["p1","user","anna","ledger","2026-03-01T09:00:00.000Z","2026-03-15T09:00:00.000Z"]',
+  );
+  const second = parseConfigFile(
+    JSON.stringify({
+      ...file,
+      permissions: [
+        {
+          ...file.permissions[0],
+          startsAt: "2026-03-01T09:00:00.000Z",
+          revokedAt: "2026-03-06T00:00:00Z",
+        },
+      ],
+    }),
+  );
+  expect(second.ok && second.config.permissions[0].issuanceId).toBe(
+    first.config.permissions[0].issuanceId,
+  );
+});
+
+it("отклоняет повторную идентичность и новое поле в старой версии", () => {
+  expect(
+    errorsOf(
+      parseWith((file) => {
+        file.permissions[1].issuanceId = file.permissions[0].issuanceId;
+      }),
+    )[0],
+  ).toContain("permissions[1]");
+  expect(errorsOf(parseConfigFile(JSON.stringify({ version: 3, ...seedConfig })))[0]).toContain(
+    "требует версию 4",
+  );
+});
+
+it.each([undefined, "", null, 12])("отклоняет неверную идентичность v4: %s", (issuanceId) => {
+  const result = parseWith((file) => {
+    file.permissions[0].issuanceId = issuanceId;
+  });
+  expect(errorsOf(result)).toEqual([
+    "permissions[0]: поле issuanceId должно быть непустой строкой",
+  ]);
+});
+
+it("различает все части старого кортежа и сохраняет результат повторного чтения", () => {
+  const permission = {
+    id: "p1",
+    subject: { type: "user", id: "anna" },
+    serviceId: "ledger",
+    startsAt: "2026-03-01T09:00:00Z",
+    expiresAt: "2026-03-15T09:00:00Z",
+  };
+  const variants = [
+    permission,
+    { ...permission, id: "p9" },
+    { ...permission, subject: { type: "user", id: "boris" } },
+    { ...permission, subject: { type: "group", id: "anna" } },
+    { ...permission, serviceId: "mail" },
+    { ...permission, startsAt: "2026-03-02T09:00:00Z" },
+    { ...permission, expiresAt: "2026-03-16T09:00:00Z" },
+  ];
+  const ids = variants.map((p) => {
+    const text = JSON.stringify({
+      version: 3,
+      ...legacyConfig(seedConfig),
+      groups: [...seedConfig.groups, { id: "anna", name: "Группа Анны" }],
+      permissions: [p],
+    });
+    const parsed = parseConfigFile(text);
+    expect(parsed.ok).toBe(true);
+    expect(parseConfigFile(text)).toEqual(parsed);
+    return parsed.ok ? parsed.config.permissions[0].issuanceId : "";
+  });
+  expect(new Set(ids).size).toBe(7);
 });

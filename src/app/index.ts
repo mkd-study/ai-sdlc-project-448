@@ -1,3 +1,5 @@
+import { reconcileRevocations } from "./revocations";
+import type { SimulatorState } from "./revocations";
 import { useState } from "react";
 import { explainAccess, permissionStatus } from "../domain/access";
 import type { AccessExplanationResult, PermissionStatus } from "../domain/access";
@@ -10,7 +12,7 @@ import {
   revokePermission,
   updatePermissionPeriod,
 } from "./permissions";
-import { loadConfig, saveConfig } from "./storage";
+import { loadState, saveState } from "./storage";
 import { currentLocalDateTime, parseLocalDateTime } from "./date-time";
 
 export type {
@@ -42,7 +44,9 @@ export type GrantResult =
   | { status: "changed" | "unchanged" | "exists" | "missing" }
   | { status: "invalid"; error: string };
 export type UpdateResult = GrantResult;
-export type ImportResult = { ok: true } | { ok: false; errors: string[] };
+export type ImportResult =
+  | { ok: true; preservedRevocations: number }
+  | { ok: false; errors: string[] };
 
 export type Simulator = {
   config: Config;
@@ -57,20 +61,29 @@ export type Simulator = {
   revokePermission: (permissionId: string, revokedAt: string) => GrantResult;
   /** Текст файла экспорта для текущей конфигурации. */
   exportJson: () => string;
-  /** Проверяет файл целиком. При ошибке конфигурация не меняется, при успехе заменяется и сохраняется. */
+  /**
+   * Проверяет файл и совместимость с отзывами до применения. При отказе всё состояние неизменно.
+   * Заменяет состав данными файла, сохраняя самый ранний отзыв каждой известной выдачи.
+   * Бессрочный снимок отозванной выдачи отклоняется; независимые источники не затрагиваются.
+   * Удаление, членство в группах и сокращение срока отзывами не считаются.
+   */
   importJson: (text: string) => ImportResult;
 };
 
 // Слой приложения единственный отдаёт компонентам конфигурацию и результат расчёта и единственный
 // обращается к хранилищу браузера. Момент расчёта берётся здесь, модуль расчёта часы не читает.
 export const useSimulator = (): Simulator => {
-  const [config, setConfig] = useState<Config>(() => loadConfig(window.localStorage));
+  const [state, setState] = useState<SimulatorState>(() => loadState(window.localStorage));
+  const { config } = state;
   const [evaluationTime, setEvaluationTime] = useState(currentLocalDateTime);
   const at = parseLocalDateTime(evaluationTime);
 
-  const replace = (next: Config): void => {
-    setConfig(next);
-    saveConfig(window.localStorage, next);
+  const replace = (next: Config): ImportResult => {
+    const reconciled = reconcileRevocations(next, state.revocations);
+    if (!reconciled.ok) return reconciled;
+    setState(reconciled.state);
+    saveState(window.localStorage, reconciled.state);
+    return { ok: true, preservedRevocations: reconciled.preservedRevocations };
   };
 
   return {
@@ -82,7 +95,13 @@ export const useSimulator = (): Simulator => {
     checkAccess: (userId, serviceId) =>
       at ? explainAccess(config, { userId, serviceId, at }) : null,
     grantPermission: (subject, serviceId, period) => {
-      const result = addPermission(config, subject, serviceId, period);
+      const result = addPermission(
+        config,
+        subject,
+        serviceId,
+        period,
+        `new:${crypto.randomUUID()}`,
+      );
       if (result.status === "changed") replace(result.config);
       return result;
     },
@@ -91,7 +110,11 @@ export const useSimulator = (): Simulator => {
       if (result.status === "changed") replace(result.config);
       return result;
     },
-    removePermission: (permissionId) => replace(removePermission(config, permissionId)),
+    removePermission: (permissionId) => {
+      if (config.permissions.some(({ id }) => id === permissionId)) {
+        replace(removePermission(config, permissionId));
+      }
+    },
     revokePermission: (permissionId, revokedAt) => {
       const instant = parseLocalDateTime(revokedAt === "" ? evaluationTime : revokedAt);
       if (!instant)
@@ -106,8 +129,7 @@ export const useSimulator = (): Simulator => {
       if (!result.ok) {
         return result;
       }
-      replace(result.config);
-      return { ok: true };
+      return replace(result.config);
     },
   };
 };

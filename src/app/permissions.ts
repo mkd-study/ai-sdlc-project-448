@@ -30,11 +30,13 @@ export const addPermission = (
   subject: Subject,
   serviceId: string,
   period: PermissionPeriod = {},
+  issuanceId: string,
 ): PermissionChange => {
   const checked = parsePermissionPeriod(period);
   if (!checked.ok) return { config, status: "invalid", error: checked.error };
   const exists = config.permissions.some(
     (permission) =>
+      permission.revokedAt === undefined &&
       sameSubject(permission.subject, subject) &&
       permission.serviceId === serviceId &&
       samePeriod(permission, checked.period),
@@ -48,7 +50,13 @@ export const addPermission = (
       ...config,
       permissions: [
         ...config.permissions,
-        { id: nextPermissionId(config), subject: { ...subject }, serviceId, ...checked.period },
+        {
+          id: nextPermissionId(config),
+          issuanceId,
+          subject: { ...subject },
+          serviceId,
+          ...checked.period,
+        },
       ],
     },
   };
@@ -89,12 +97,13 @@ export const updatePermissionPeriod = (
   );
   if (exists) return { config, status: "exists" };
   if (samePeriod(selected, checked.period)) return { config, status: "unchanged" };
-  const { id, subject, serviceId } = selected;
+  const { id, issuanceId, subject, serviceId } = selected;
   const updated: Permission =
     checked.period.startsAt === undefined
-      ? { id, subject, serviceId }
+      ? { id, issuanceId, subject, serviceId }
       : {
           id,
+          issuanceId,
           subject,
           serviceId,
           ...checked.period,

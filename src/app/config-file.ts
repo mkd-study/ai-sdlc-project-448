@@ -1,13 +1,14 @@
+import { legacyIssuanceId } from "./issuance-id";
 import type { Config, Group, Permission, Service, User } from "../domain/model";
 import { parseInstant, parsePermissionPeriod } from "../domain/permission-period";
 
-// Формат файла конфигурации (JSON, одинаковый для экспорта, импорта и хранения в браузере):
+// Формат файла конфигурации (JSON, для экспорта и импорта; хранилище использует отдельную оболочку):
 //   {
-//     "version": 3,                                   целое число
+//     "version": 4,                                   целое число
 //     "users": [{ "id", "name", "groupIds": [groupId] }],
 //     "groups": [{ "id", "name" }],
 //     "services": [{ "id", "name" }],
-//     "permissions": [{ "id", "subject": { "type": "user" | "group", "id" }, "serviceId" }]
+//     "permissions": [{ "id", "issuanceId", "subject": { "type": "user" | "group", "id" }, "serviceId" }]
 //   }
 // Идентификаторы внутри списка уникальны. Разрешения и участие в группах ссылаются на
 // существующие записи, иначе файл отвергается целиком. Неизвестные поля игнорируются.
@@ -18,7 +19,12 @@ import { parseInstant, parsePermissionPeriod } from "../domain/permission-period
 // Отзыв не меняет исходный интервал. Экспорт сохраняет его точный момент в UTC.
 // Наличие revokedAt в прежней версии отвергается; понижение версии сняло бы ограничение.
 
-export const CONFIG_VERSION = 3;
+// v4 требует непустой уникальный issuanceId; в прежней версии это поле запрещено.
+// v1–v3 узнаются по кортежу id/субъект/сервис/нормализованные границы без revokedAt.
+// Совпадающие старые кортежи неразличимы; редакции с разными сроками имеют разные ключи.
+// Понижение версии запрещено: старые приложения должны отвергать v4 целиком.
+
+export const CONFIG_VERSION = 4;
 
 export type ParseResult = { ok: true; config: Config } | { ok: false; errors: string[] };
 
@@ -92,7 +98,12 @@ const readUser = (item: Json, where: string, errors: string[]): User => {
   };
 };
 
-const readPermission = (item: Json, where: string, errors: string[]): Permission | null => {
+const readPermission = (
+  item: Json,
+  where: string,
+  errors: string[],
+  version: number,
+): Permission | null => {
   const { subject } = item;
   if (!isObject(subject)) {
     errors.push(`${where}: поле subject должно быть объектом`);
@@ -108,11 +119,13 @@ const readPermission = (item: Json, where: string, errors: string[]): Permission
     return null;
   }
   const permission: Permission = {
+    issuanceId: version === 4 ? readText(item, "issuanceId", where, errors) : "",
     id: readText(item, "id", where, errors),
     subject: { type: subject.type, id: readText(subject, "id", `${where}.subject`, errors) },
     serviceId: readText(item, "serviceId", where, errors),
     ...period.period,
   };
+  if (version < 4) permission.issuanceId = legacyIssuanceId(permission);
   if ("revokedAt" in item) {
     const revokedAt = parseInstant(item.revokedAt);
     if (!revokedAt || permission.startsAt === undefined) {
@@ -179,11 +192,16 @@ export const parseConfigFile = (text: string): ParseResult => {
   }
 
   const errors: string[] = [];
+  const issuanceIds = new Set<string>();
   const config: Config = {
     users: readList(root, "users", errors, readUser),
     groups: readList(root, "groups", errors, readNamed),
     services: readList(root, "services", errors, readNamed),
     permissions: readList(root, "permissions", errors, (item, where, issues) => {
+      if (version < 4 && "issuanceId" in item) {
+        issues.push(`${where}: поле issuanceId требует версию 4`);
+        return null;
+      }
       if (version < 3 && "revokedAt" in item) {
         issues.push(`${where}: поле revokedAt требует версию 3`);
         return null;
@@ -192,7 +210,15 @@ export const parseConfigFile = (text: string): ParseResult => {
         issues.push(`${where}: поля срока требуют версию 2`);
         return null;
       }
-      return readPermission(item, where, issues);
+      const permission = readPermission(item, where, issues, version);
+      if (permission) {
+        if (issuanceIds.has(permission.issuanceId)) {
+          issues.push(`${where}: идентичность выдачи «${permission.issuanceId}» уже занята`);
+          return null;
+        }
+        issuanceIds.add(permission.issuanceId);
+      }
+      return permission;
     }),
   };
   if (errors.length > 0) {

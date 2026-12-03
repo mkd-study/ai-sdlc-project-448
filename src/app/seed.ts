@@ -1,4 +1,5 @@
-import type { Config } from "../domain/model";
+import { legacyIssuanceId } from "./issuance-id";
+import type { Config, Subject } from "../domain/model";
 
 // Учебные данные: вымышленные сотрудники, группы и сервисы.
 export const seedConfig: Config = {
@@ -23,5 +24,8 @@ export const seedConfig: Config = {
     { id: "p3", subject: { type: "user", id: "boris" }, serviceId: "repository" },
     { id: "p4", subject: { type: "group", id: "development" }, serviceId: "repository" },
     { id: "p5", subject: { type: "group", id: "support" }, serviceId: "mail" },
-  ],
+  ].map((permission) => {
+    const legacy = { ...permission, subject: permission.subject as Subject };
+    return { ...legacy, issuanceId: legacyIssuanceId(legacy) };
+  }),
 };
