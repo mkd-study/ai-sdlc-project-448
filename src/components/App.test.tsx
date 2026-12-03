@@ -181,6 +181,44 @@ describe("экран расчёта доступа", () => {
     expect(within(screen.getByTestId("access-sources")).getAllByRole("listitem")).toHaveLength(1);
     expect(screen.getByTestId("access-sources")).toHaveTextContent("Группа «Бухгалтерия»");
   });
+  it("сохраняет все даты и нейтральную подпись отзыва до отзыва и после окончания", async () => {
+    vi.stubEnv("TZ", "Europe/Moscow");
+    localStorage.setItem(
+      STORAGE_KEY,
+      exportConfig({
+        ...seedConfig,
+        permissions: [
+          {
+            ...seedConfig.permissions[0],
+            id: "p6",
+            startsAt: "2026-03-01T09:00:00Z",
+            expiresAt: "2026-03-15T09:00:00Z",
+            revokedAt: "2026-03-06T09:00:12.345Z",
+          },
+        ],
+      }),
+    );
+    renderApp();
+    await pick("anna", "ledger");
+
+    for (const [value, status, label] of [
+      ["2026-03-05T12:00", "active", "действует"],
+      ["2026-03-16T12:00", "expired", "истекло"],
+    ]) {
+      fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value } });
+      const row = screen.getByTestId("explanation-item-p6");
+      expect(row).toHaveAttribute("data-status", status);
+      expect(within(row).getByText(`p6 · Прямое разрешение · ${label}`)).toBeVisible();
+      for (const text of [
+        "Начало: 2026-03-01 12:00 (Europe/Moscow, UTC+03:00)",
+        "Окончание (не включено): 2026-03-15 12:00 (Europe/Moscow, UTC+03:00)",
+        "Момент отзыва: 2026-03-06 12:00:12.345 (Europe/Moscow, UTC+03:00)",
+      ]) {
+        expect(within(row).getByText(text, { exact: true })).toBeVisible();
+      }
+      expect(row).not.toHaveTextContent(/отозвано/i);
+    }
+  });
   it("на окончании разрешения другой группы сохраняет фильтр, сотрудника и сервис", async () => {
     localStorage.setItem(
       STORAGE_KEY,
