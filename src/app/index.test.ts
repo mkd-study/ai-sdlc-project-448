@@ -1,9 +1,18 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSimulator } from "./index";
+import type { Simulator } from "./index";
 import { STORAGE_KEY } from "./storage";
 import { exportConfig } from "./config-file";
 import { seedConfig } from "./seed";
+
+const importAndConfirm = (simulator: Simulator, text: string) => {
+  const id = simulator.beginImport();
+  const result = simulator.finishImport(id, text);
+  if (!result) throw new Error("Ожидался результат подготовки файла");
+  if (result.ok) simulator.confirmImport(id);
+  return result;
+};
 
 beforeEach(() => {
   localStorage.clear();
@@ -215,7 +224,7 @@ it("тот же файл без известного отзыва сохраня
   });
   const file = result.current.exportJson();
   act(() => {
-    result.current.importJson(file);
+    importAndConfirm(result.current, file);
   });
   act(() => {
     result.current.setEvaluationTime("2026-03-01T15:00");
@@ -241,12 +250,25 @@ it.each(["direct", "group"])(
     const file = (revokedAt: string) =>
       exportConfig({ ...seedConfig, permissions: [{ ...permission, revokedAt }, independent] });
     const { result } = renderHook(() => useSimulator());
-    for (const revokedAt of [late, early, late, early]) {
+    for (const [revokedAt, expected, preservedRevocations] of [
+      [late, late, 0],
+      [early, early, 0],
+      [late, early, 1],
+      [early, early, 0],
+    ] as const) {
       act(() => {
-        expect(result.current.importJson(file(revokedAt)).ok).toBe(true);
+        expect(importAndConfirm(result.current, file(revokedAt))).toEqual({
+          ok: true,
+          preservedRevocations,
+        });
+      });
+      const permissions = [{ ...permission, revokedAt: expected }, independent];
+      expect(result.current.config.permissions).toEqual(permissions);
+      expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toMatchObject({
+        config: { permissions },
+        revocations: [{ issuanceId: permission.issuanceId, revokedAt: expected }],
       });
     }
-    expect(result.current.config.permissions[0].revokedAt).toBe(early);
     act(() => {
       result.current.setEvaluationTime("2026-03-01T11:59");
     });
@@ -279,7 +301,7 @@ it("отклоняет бессрочный снимок отозванной в
   const before = result.current.config;
   const saved = { ...localStorage };
   act(() => {
-    expect(result.current.importJson(timeless)).toEqual({
+    expect(importAndConfirm(result.current, timeless)).toEqual({
       ok: false,
       errors: ["Разрешение «p1»: бессрочный снимок конфликтует с известным отзывом выдачи"],
     });
@@ -316,14 +338,15 @@ it.each(["ссылка", "конфликт"])("отказ (%s) не запоми
     ],
   };
   act(() => {
-    expect(result.current.importJson(exportConfig(candidate)).ok).toBe(false);
+    expect(importAndConfirm(result.current, exportConfig(candidate)).ok).toBe(false);
   });
   expect(result.current.config).toBe(before);
   expect({ ...localStorage }).toEqual(saved);
   const { revokedAt: _revokedAt, ...unrevoked } = candidate.permissions[0];
   act(() => {
     expect(
-      result.current.importJson(exportConfig({ ...seedConfig, permissions: [unrevoked] })).ok,
+      importAndConfirm(result.current, exportConfig({ ...seedConfig, permissions: [unrevoked] }))
+        .ok,
     ).toBe(true);
   });
   expect(result.current.config.permissions[0].revokedAt).toBeUndefined();
@@ -352,7 +375,7 @@ it("берёт состав и порядок целиком из файла, у
     ],
   };
   act(() => {
-    expect(result.current.importJson(exportConfig(candidate)).ok).toBe(true);
+    expect(importAndConfirm(result.current, exportConfig(candidate)).ok).toBe(true);
   });
   expect(result.current.config).toEqual({
     ...candidate,
@@ -380,7 +403,7 @@ it.each(["удаление", "членство", "срок"])(
       ],
     };
     act(() => {
-      result.current.importJson(exportConfig(original));
+      importAndConfirm(result.current, exportConfig(original));
     });
     const file = result.current.exportJson();
     if (change === "удаление")
@@ -389,7 +412,8 @@ it.each(["удаление", "членство", "срок"])(
       });
     if (change === "членство")
       act(() => {
-        result.current.importJson(
+        importAndConfirm(
+          result.current,
           exportConfig({ ...original, users: original.users.map((u) => ({ ...u, groupIds: [] })) }),
         );
       });
@@ -402,7 +426,7 @@ it.each(["удаление", "членство", "срок"])(
       });
     expect(result.current.checkAccess("anna", "ledger")?.granted).toBe(false);
     act(() => {
-      result.current.importJson(file);
+      importAndConfirm(result.current, file);
     });
     expect(result.current.checkAccess("anna", "ledger")?.granted).toBe(true);
   },
@@ -446,7 +470,7 @@ it.each(["user", "group"] as const)(
     });
     expect(result.current.config.permissions).toEqual(seedConfig.permissions);
     act(() => {
-      expect(result.current.importJson(file)).toEqual({ ok: true, preservedRevocations: 0 });
+      expect(importAndConfirm(result.current, file)).toEqual({ ok: true, preservedRevocations: 0 });
     });
     expect(result.current.config.permissions).toEqual([
       ...seedConfig.permissions,
@@ -509,7 +533,7 @@ it("старый экспорт v4 сохраняет идентичность �
     revokedAt,
   });
   act(() => {
-    expect(result.current.importJson(file)).toEqual({ ok: true, preservedRevocations: 1 });
+    expect(importAndConfirm(result.current, file)).toEqual({ ok: true, preservedRevocations: 1 });
   });
   expect(result.current.config.permissions).toEqual([
     ...seedConfig.permissions,
@@ -555,7 +579,7 @@ it("узнаёт старый v3 после отзыва и перезагруз
   first.unmount();
   const { result } = renderHook(() => useSimulator());
   act(() => {
-    expect(result.current.importJson(old)).toEqual({ ok: true, preservedRevocations: 1 });
+    expect(importAndConfirm(result.current, old)).toEqual({ ok: true, preservedRevocations: 1 });
   });
   expect(result.current.checkAccess("anna", "repository")?.granted).toBe(false);
   const v4 = JSON.parse(result.current.exportJson());
@@ -563,10 +587,289 @@ it("узнаёт старый v3 после отзыва и перезагруз
   delete v4.permissions[0].revokedAt;
   v4.revocations = [{ issuanceId: "new:independent", revokedAt: "2026-03-01T00:00:00Z" }];
   act(() => {
-    expect(result.current.importJson(JSON.stringify(v4))).toEqual({
+    expect(importAndConfirm(result.current, JSON.stringify(v4))).toEqual({
       ok: true,
       preservedRevocations: 0,
     });
   });
   expect(result.current.checkAccess("anna", "repository")?.granted).toBe(true);
+});
+
+it("заменяет конфигурацию и память отзывов одной записью только при подтверждении", () => {
+  localStorage.setItem(STORAGE_KEY, exportConfig(seedConfig));
+  const { result, unmount } = renderHook(useSimulator);
+  const before = result.current.exportJson();
+  const saved = { ...localStorage };
+  const candidate = {
+    ...seedConfig,
+    permissions: [
+      {
+        ...seedConfig.permissions[2],
+        startsAt: "2026-03-01T00:00:00.000Z",
+        expiresAt: "2026-03-30T00:00:00.000Z",
+        revokedAt: "2026-03-05T00:00:00.000Z",
+      },
+    ],
+  };
+  const file = exportConfig(candidate);
+  const write = vi.spyOn(Storage.prototype, "setItem");
+  try {
+    let id = 0;
+    act(() => {
+      id = result.current.beginImport();
+      result.current.finishImport(id, file);
+    });
+    expect(result.current.importState).toMatchObject({ status: "preview", id });
+    expect(result.current.exportJson()).toBe(before);
+    expect({ ...localStorage }).toEqual(saved);
+    expect(write).not.toHaveBeenCalled();
+    act(() => {
+      result.current.confirmImport(id);
+      result.current.confirmImport(id);
+    });
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(result.current.importState).toEqual({ status: "success", preservedRevocations: 0 });
+    expect(result.current.config).toEqual(candidate);
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toMatchObject({
+      config: candidate,
+      revocations: [
+        {
+          issuanceId: candidate.permissions[0].issuanceId,
+          revokedAt: "2026-03-05T00:00:00.000Z",
+        },
+      ],
+    });
+    unmount();
+    expect(renderHook(useSimulator).result.current.exportJson()).toBe(result.current.exportJson());
+  } finally {
+    write.mockRestore();
+  }
+});
+
+it("сбрасывает подготовку после размонтирования без записи через старое подтверждение", () => {
+  const { result, unmount } = renderHook(useSimulator);
+  localStorage.setItem(STORAGE_KEY, result.current.exportJson());
+  const saved = { ...localStorage };
+  const old = result.current;
+  let id = 0;
+  act(() => {
+    id = old.beginImport();
+    old.finishImport(id, exportConfig({ ...seedConfig, permissions: [] }));
+  });
+  expect(result.current.importState.status).toBe("preview");
+  unmount();
+  old.confirmImport(id);
+  expect({ ...localStorage }).toEqual(saved);
+  expect(renderHook(useSimulator).result.current.importState).toEqual({ status: "idle" });
+});
+
+const importPeriod = {
+  startsAt: "2026-03-01T00:00:00.000Z",
+  expiresAt: "2026-03-30T00:00:00.000Z",
+};
+const timedConfig = {
+  ...seedConfig,
+  permissions: [
+    { ...seedConfig.permissions[0], ...importPeriod },
+    ...seedConfig.permissions.slice(1),
+  ],
+};
+
+it.each([
+  {
+    operation: "выдача",
+    edit: (simulator: Simulator) => simulator.grantPermission({ type: "user", id: "anna" }, "mail"),
+    expected: [
+      ...timedConfig.permissions,
+      expect.objectContaining({ id: "p6", serviceId: "mail" }),
+    ],
+  },
+  {
+    operation: "удаление",
+    edit: (simulator: Simulator) => simulator.removePermission("p1"),
+    expected: timedConfig.permissions.slice(1),
+  },
+  {
+    operation: "отзыв",
+    edit: (simulator: Simulator) => simulator.revokePermission("p1", "2026-03-10T12:00"),
+    expected: [
+      { ...timedConfig.permissions[0], revokedAt: new Date("2026-03-10T12:00").toISOString() },
+      ...timedConfig.permissions.slice(1),
+    ],
+  },
+  {
+    operation: "смена срока",
+    edit: (simulator: Simulator) =>
+      simulator.changePermissionPeriod("p1", {
+        ...importPeriod,
+        expiresAt: "2026-03-31T00:00:00.000Z",
+      }),
+    expected: [
+      { ...timedConfig.permissions[0], expiresAt: "2026-03-31T00:00:00.000Z" },
+      ...timedConfig.permissions.slice(1),
+    ],
+  },
+])("сохраняет правку и закрывает устаревший предпросмотр: $operation", ({ edit, expected }) => {
+  localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+  const { result } = renderHook(useSimulator);
+  const candidate = exportConfig({ ...timedConfig, permissions: [] });
+  let id = 0;
+  act(() => {
+    id = result.current.beginImport();
+    result.current.finishImport(id, candidate);
+  });
+  expect(result.current.importState.status).toBe("preview");
+  const oldConfirm = result.current.confirmImport;
+  act(() => {
+    edit(result.current);
+  });
+  expect(result.current.config.permissions).toEqual(expected);
+  const saved = { ...localStorage };
+  expect(JSON.parse(saved[STORAGE_KEY]).config.permissions).toEqual(expected);
+  expect(result.current.importState).toEqual({ status: "invalidated" });
+  act(() => oldConfirm(id));
+  expect(result.current.config.permissions).toEqual(expected);
+  expect({ ...localStorage }).toEqual(saved);
+});
+
+it("старое подтверждение до следующего рендера не перезаписывает правку", () => {
+  const { result } = renderHook(useSimulator);
+  const old = result.current;
+  act(() => {
+    const id = old.beginImport();
+    old.finishImport(id, exportConfig({ ...seedConfig, permissions: [] }));
+    old.removePermission("p3");
+    old.confirmImport(id);
+  });
+  expect(result.current.importState).toEqual({ status: "invalidated" });
+  const permissions = seedConfig.permissions.filter(({ id }) => id !== "p3");
+  expect(result.current.config.permissions).toEqual(permissions);
+  expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!).config.permissions).toEqual(permissions);
+});
+
+it.each(["применённого", "отменённого"])(
+  "игнорирует поздние операции для %s кандидата при новом предпросмотре",
+  (previous) => {
+    const { result } = renderHook(useSimulator);
+    const old = result.current;
+    const candidate = { ...seedConfig, permissions: [seedConfig.permissions[0]] };
+    let newId = 0;
+    act(() => {
+      const id = old.beginImport();
+      old.finishImport(id, exportConfig(candidate));
+      if (previous === "применённого") old.confirmImport(id);
+      else old.cancelImport(id);
+
+      const saved = { ...localStorage };
+      newId = old.beginImport();
+      old.finishImport(newId, exportConfig({ ...seedConfig, permissions: [] }));
+      old.confirmImport(id);
+      old.cancelImport(id);
+      old.finishImport(id, "битый файл");
+      old.failImport(id);
+      expect({ ...localStorage }).toEqual(saved);
+    });
+    expect(result.current.importState).toMatchObject({ status: "preview", id: newId });
+    expect(result.current.config).toEqual(previous === "применённого" ? candidate : seedConfig);
+    act(() => result.current.confirmImport(newId));
+    expect(result.current.config.permissions).toEqual([]);
+    expect(result.current.importState.status).toBe("success");
+  },
+);
+
+it("оставляет предпросмотр при расчётах и операциях без правки, а повторный выбор учитывает отзыв и удаление", () => {
+  localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+  const { result } = renderHook(useSimulator);
+  const before = result.current.exportJson();
+  const saved = { ...localStorage };
+  const file = exportConfig({ ...timedConfig, permissions: timedConfig.permissions.slice(0, -1) });
+  let id = 0;
+  act(() => {
+    id = result.current.beginImport();
+    result.current.finishImport(id, file);
+  });
+  const preview = result.current.importState;
+  expect(preview).toMatchObject({
+    status: "preview",
+    changes: { permissions: [{ kind: "removed", before: { id: "p5" } }] },
+  });
+  act(() => result.current.setEvaluationTime("2026-03-20T12:00"));
+  expect(result.current.checkAccess("anna", "ledger")?.sources).toEqual([
+    { kind: "direct", permissionId: "p1" },
+    { kind: "group", permissionId: "p2", groupId: "accounting" },
+  ]);
+  expect(result.current.checkAccess("boris", "mail")?.sources).toEqual([
+    { kind: "group", permissionId: "p5", groupId: "support" },
+  ]);
+  act(() => {
+    const current = result.current;
+    expect(
+      current.grantPermission({ type: "user", id: "anna" }, "ledger", importPeriod).status,
+    ).toBe("exists");
+    expect(current.changePermissionPeriod("p1", importPeriod).status).toBe("unchanged");
+    expect(current.revokePermission("p2", "2026-03-10T12:00").status).toBe("invalid");
+    current.removePermission("missing");
+  });
+  expect(result.current.importState).toBe(preview);
+  expect(result.current.exportJson()).toBe(before);
+  expect({ ...localStorage }).toEqual(saved);
+
+  act(() => {
+    result.current.revokePermission("p1", "2026-03-10T12:00");
+    result.current.removePermission("p5");
+    result.current.confirmImport(id);
+  });
+  expect(result.current.importState.status).toBe("invalidated");
+  const revokedAt = new Date("2026-03-10T12:00").toISOString();
+  act(() => {
+    id = result.current.beginImport();
+    result.current.finishImport(id, file);
+  });
+  expect(result.current.importState).toMatchObject({
+    status: "preview",
+    changes: {
+      permissions: [
+        {
+          kind: "kept",
+          after: { id: "p1", revokedAt },
+          fields: [],
+          preservedRevocation: revokedAt,
+        },
+      ],
+    },
+  });
+  act(() => result.current.confirmImport(id));
+  expect(result.current.checkAccess("anna", "ledger")?.sources).toEqual([
+    { kind: "group", permissionId: "p2", groupId: "accounting" },
+  ]);
+  expect(result.current.checkAccess("boris", "mail")?.granted).toBe(false);
+});
+
+it("отмена лишает тот же идентификатор возможности применить кандидат или записать отзыв", () => {
+  localStorage.setItem(STORAGE_KEY, exportConfig(timedConfig));
+  const { result } = renderHook(useSimulator);
+  const before = result.current.exportJson();
+  const saved = { ...localStorage };
+  const file = exportConfig({
+    ...timedConfig,
+    permissions: [
+      { ...timedConfig.permissions[0], ...importPeriod, revokedAt: importPeriod.startsAt },
+    ],
+  });
+  const write = vi.spyOn(Storage.prototype, "setItem");
+  try {
+    const simulator = result.current;
+    act(() => {
+      const id = simulator.beginImport();
+      simulator.finishImport(id, file);
+      simulator.cancelImport(id);
+      simulator.confirmImport(id);
+    });
+    expect(result.current.importState).toEqual({ status: "idle" });
+    expect(result.current.exportJson()).toBe(before);
+    expect({ ...localStorage }).toEqual(saved);
+    expect(write).not.toHaveBeenCalled();
+  } finally {
+    write.mockRestore();
+  }
 });

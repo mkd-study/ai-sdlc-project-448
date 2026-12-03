@@ -24,9 +24,14 @@ const pickAccess = async (user: string, service: string) => {
   await events.selectOptions(screen.getByTestId("service-select"), service);
 };
 
-const upload = async (text: string) => {
+const selectImportFile = async (text: string) => {
   const file = new File([text], "config.json", { type: "application/json" });
   await userEvent.setup().upload(screen.getByTestId("import-input"), file);
+};
+
+const upload = async (text: string) => {
+  await selectImportFile(text);
+  await userEvent.setup().click(await screen.findByTestId("import-confirm"));
 };
 
 const readExport = (): Config => {
@@ -98,7 +103,7 @@ describe("объяснение импортированной конфигура
     );
     const saved = localStorage.getItem(STORAGE_KEY);
     for (const invalid of [{ revokedAt: null }, { serviceId: "missing" }]) {
-      await upload(
+      await selectImportFile(
         JSON.stringify({
           version: 4,
           ...config,
@@ -456,7 +461,7 @@ describe("досрочный отзыв в интерфейсе", () => {
     await userEvent.setup().click(screen.getByTestId("permission-revoke-p6"));
     const exported = readExport();
     const saved = localStorage.getItem(STORAGE_KEY);
-    await upload(
+    await selectImportFile(
       JSON.stringify({
         ...exported,
         permissions: exported.permissions.map((p) =>
@@ -1263,7 +1268,7 @@ describe("импорт конфигурации", () => {
     const before = readExport();
     const broken = JSON.parse(saved);
     broken.permissions[0].startsAt = "2026-03-01T09:00:00Z";
-    await upload(JSON.stringify(broken));
+    await selectImportFile(JSON.stringify(broken));
     expect(await screen.findByTestId("import-error")).toHaveTextContent("permissions[0]:");
     expect(readExport()).toEqual(before);
     expect(localStorage.getItem(STORAGE_KEY)).toBe(saved);
@@ -1379,7 +1384,7 @@ describe("импорт конфигурации", () => {
           },
         ],
       };
-      await upload(JSON.stringify({ version: 1, ...legacyConfig(broken) }));
+      await selectImportFile(JSON.stringify({ version: 1, ...legacyConfig(broken) }));
       await screen.findByTestId("import-error");
       expect(screen.getByLabelText("Группа сотрудников для проверки")).toHaveValue("accounting");
       expect(screen.getByLabelText("Группа сотрудников для выдачи")).toHaveValue("support");
@@ -1557,7 +1562,7 @@ describe("импорт конфигурации", () => {
     renderApp();
     const broken = JSON.parse(exportConfig(seedConfig));
     broken.permissions[0].serviceId = "vault";
-    await upload(JSON.stringify(broken));
+    await selectImportFile(JSON.stringify(broken));
 
     expect(await screen.findByTestId("import-error")).toHaveTextContent(
       "permissions[0]: нет сервиса «vault»",
@@ -1568,7 +1573,7 @@ describe("импорт конфигурации", () => {
 
   it("после ошибки следующий корректный файл принимается и сообщение об ошибке уходит", async () => {
     renderApp();
-    await upload("{oops");
+    await selectImportFile("{oops");
     await screen.findByTestId("import-error");
     await upload(exportConfig(imported));
 

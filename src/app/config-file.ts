@@ -36,7 +36,22 @@ const isObject = (value: unknown): value is Json =>
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 
 export const exportConfig = (config: Config): string =>
-  JSON.stringify({ version: CONFIG_VERSION, ...config }, null, 2);
+  JSON.stringify(
+    {
+      version: CONFIG_VERSION,
+      ...config,
+      // Фиксируем порядок полей для одинакового экспорта до и после загрузки из хранилища.
+      permissions: config.permissions.map(({ id, issuanceId, subject, serviceId, ...period }) => ({
+        id,
+        issuanceId,
+        subject,
+        serviceId,
+        ...period,
+      })),
+    },
+    null,
+    2,
+  );
 
 const readList = <T>(
   root: Json,

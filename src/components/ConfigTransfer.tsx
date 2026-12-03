@@ -1,29 +1,44 @@
 import { Alert, Button, Group, List, Paper, Stack, Text, Title } from "@mantine/core";
-import { useState } from "react";
-import type { ImportResult } from "../app";
+import type { Simulator } from "../app";
+import { ImportPreviewPanel } from "./ImportPreviewPanel";
 
 type Props = {
-  exportJson: () => string;
-  onImport: (text: string) => ImportResult;
+  simulator: Pick<
+    Simulator,
+    | "config"
+    | "exportJson"
+    | "importState"
+    | "beginImport"
+    | "finishImport"
+    | "failImport"
+    | "confirmImport"
+    | "cancelImport"
+  >;
 };
 
-export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
-  const [errors, setErrors] = useState<string[]>([]);
-  const [imported, setImported] = useState<string | null>(null);
+export const ConfigTransfer = ({ simulator }: Props) => {
+  const {
+    config,
+    exportJson,
+    importState,
+    beginImport,
+    finishImport,
+    failImport,
+    confirmImport,
+    cancelImport,
+  } = simulator;
 
   const handleFile = async (file: File | undefined) => {
-    if (!file) {
+    if (!file) return;
+    const id = beginImport();
+    let text: string;
+    try {
+      text = await file.text();
+    } catch {
+      failImport(id);
       return;
     }
-    const result = onImport(await file.text());
-    setImported(
-      result.ok
-        ? result.preservedRevocations > 0
-          ? `Конфигурация загружена. Ранее отозванные разрешения не восстановлены: ${result.preservedRevocations}`
-          : "Конфигурация заменена"
-        : null,
-    );
-    setErrors(result.ok ? [] : result.errors);
+    finishImport(id, text);
   };
 
   return (
@@ -53,15 +68,33 @@ export const ConfigTransfer = ({ exportJson, onImport }: Props) => {
             }}
           />
         </Group>
-        {imported && <Text data-testid="import-status">{imported}</Text>}
-        {errors.length > 0 && (
+        {importState.status === "reading" && <Text component="output">Читаем файл…</Text>}
+        {importState.status === "invalidated" && (
+          <Text component="output">Конфигурация изменилась, выберите файл повторно</Text>
+        )}
+        {importState.status === "preview" && (
+          <ImportPreviewPanel
+            current={config}
+            preview={importState}
+            onConfirm={() => confirmImport(importState.id)}
+            onCancel={() => cancelImport(importState.id)}
+          />
+        )}
+        {importState.status === "success" && (
+          <Text component="output" data-testid="import-status">
+            {importState.preservedRevocations > 0
+              ? `Конфигурация загружена. Ранее отозванные разрешения не восстановлены: ${importState.preservedRevocations}`
+              : "Конфигурация заменена"}
+          </Text>
+        )}
+        {importState.status === "error" && (
           <Alert
             color="red"
             title="Файл не принят, конфигурация осталась прежней"
             data-testid="import-error"
           >
             <List>
-              {errors.map((error) => (
+              {importState.errors.map((error) => (
                 <List.Item key={error}>{error}</List.Item>
               ))}
             </List>

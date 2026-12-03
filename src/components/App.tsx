@@ -7,6 +7,7 @@ import { AccessExplanationPanel } from "./AccessExplanationPanel";
 import { describeSource } from "./access-source";
 
 export const App = () => {
+  const simulator = useSimulator();
   const {
     config,
     checkAccess,
@@ -14,13 +15,11 @@ export const App = () => {
     removePermission,
     revokePermission,
     changePermissionPeriod,
-    exportJson,
-    importJson,
     evaluationTime,
     setEvaluationTime,
     statusOf,
     editErrorOf,
-  } = useSimulator();
+  } = simulator;
   const [userId, setUserId] = useState("");
   const [groupId, setGroupId] = useState("");
   const [serviceId, setServiceId] = useState("");
@@ -127,7 +126,7 @@ export const App = () => {
           editErrorOf={editErrorOf}
           evaluationTime={evaluationTime}
         />
-        <ConfigTransfer exportJson={exportJson} onImport={importJson} />
+        <ConfigTransfer simulator={simulator} />
       </Stack>
     </Container>
   );
