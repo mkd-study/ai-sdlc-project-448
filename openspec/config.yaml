@@ -15,14 +15,10 @@ context: |
 #     tasks:
 #       - Break tasks into chunks of max 2 hours
 
-# Per-operation guidance (optional)
-# Add advisory guidance for how apply and archive work should be conducted.
-# This is separate from artifact rules above.
-# Example:
-#   operations:
-#     apply:
-#       guidance:
-#         - Keep test summaries concise
-#     archive:
-#       guidance:
-#         - Summarize the archive outcome before finishing
+operations:
+  apply:
+    guidance:
+      - >-
+        Перед началом любой реализации прочитай и примени скилл tdd
+        из .agents/skills/tdd/SKILL.md. Следуй ему при выполнении
+        каждой задачи, включая продолжение начатой реализации.
