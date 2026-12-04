@@ -44,10 +44,11 @@ const describePermission = (permission: Permission, config: Config): string => {
   return `${subjectName(permission.subject, config)}: ${service?.name ?? permission.serviceId}`;
 };
 
-const toSubject = (value: string): Subject | null => {
-  const [type, id] = value.split(":");
-  return (type === "user" || type === "group") && id ? { type, id } : null;
-};
+const recipientOption = (type: Subject["type"], id: string, label: string) => ({
+  value: `${type}:${id}`,
+  label,
+  subject: { type, id },
+});
 
 export const PermissionsPanel = ({
   config,
@@ -71,27 +72,22 @@ export const PermissionsPanel = ({
     setEditing(null);
   }
 
-  const storedSubject = toSubject(subjectValue);
-  const selection = selectEmployees(
-    config,
-    groupId,
-    storedSubject?.type === "user" ? storedSubject.id : "",
-  );
-  const subject =
-    storedSubject?.type === "user"
-      ? selection.userId
-        ? storedSubject
-        : null
-      : selection.groupId && storedSubject?.id === selection.groupId
-        ? storedSubject
-        : null;
+  const selection = selectEmployees(config, groupId, "");
+  const employees = selection.users.map(({ id, name }) => recipientOption("user", id, name));
+  const recipients = selection.groupId
+    ? [recipientOption("group", selection.groupId, "Все сотрудники группы"), ...employees]
+    : [
+        ...employees,
+        ...config.groups.map(({ id, name }) => recipientOption("group", id, `Группа «${name}»`)),
+      ];
+  const subject = recipients.find(({ value }) => value === subjectValue)?.subject;
   const selectedServiceId = config.services.some((service) => service.id === serviceId)
     ? serviceId
     : "";
   if (groupId !== selection.groupId) {
     setGroupId(selection.groupId);
   }
-  if (storedSubject && !subject) {
+  if (subjectValue && !subject) {
     setSubjectValue("");
   }
   if (serviceId !== selectedServiceId) {
@@ -215,15 +211,11 @@ export const PermissionsPanel = ({
           label="Группа сотрудников для выдачи"
           value={selection.groupId}
           onChange={(event) => {
-            const next = selectEmployees(
-              config,
-              event.currentTarget.value,
-              subject?.type === "user" ? subject.id : "",
-            );
-            setGroupId(next.groupId);
-            if (subject?.type === "user" && !next.userId) {
+            const nextGroupId = event.currentTarget.value;
+            if (subject?.type === "group" && nextGroupId !== selection.groupId) {
               setSubjectValue("");
             }
+            setGroupId(nextGroupId);
           }}
           data={[
             { value: "", label: "Не выбрана" },
@@ -241,14 +233,14 @@ export const PermissionsPanel = ({
             data-testid="permission-subject-select"
             value={subject ? subjectValue : ""}
             onChange={(event) => setSubjectValue(event.currentTarget.value)}
-            data={[
-              { value: "", label: "Не выбрано" },
-              ...(selection.groupId
-                ? [{ value: `group:${selection.groupId}`, label: "Все сотрудники группы" }]
-                : []),
-              ...selection.users.map((user) => ({ value: `user:${user.id}`, label: user.name })),
-            ]}
-          />
+          >
+            <option value="">Не выбрано</option>
+            {recipients.map(({ value, label }) => (
+              <option key={value} value={value}>
+                {label}
+              </option>
+            ))}
+          </NativeSelect>
           <NativeSelect
             label="К какому сервису"
             data-testid="permission-service-select"

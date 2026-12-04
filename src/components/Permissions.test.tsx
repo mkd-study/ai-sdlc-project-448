@@ -922,7 +922,16 @@ describe("редактирование разрешений", () => {
       within(screen.getByLabelText("Кому выдать"))
         .getAllByRole("option")
         .map((option) => option.textContent),
-    ).toEqual(["Не выбрано", "Анна Белова", "Борис Каримов", "Вера Лисицына", "Гость"]);
+    ).toEqual([
+      "Не выбрано",
+      "Анна Белова",
+      "Борис Каримов",
+      "Вера Лисицына",
+      "Гость",
+      "Группа «Бухгалтерия»",
+      "Группа «Разработка»",
+      "Группа «Поддержка»",
+    ]);
     expect(screen.getByLabelText("Кому выдать")).toHaveValue("");
     expect(screen.getByTestId("permission-add")).toBeDisabled();
   });
@@ -960,7 +969,7 @@ describe("редактирование разрешений", () => {
         screen.queryByRole("option", { name: "Все сотрудники группы" }),
       ).not.toBeInTheDocument();
       expect(within(screen.getByLabelText("Сотрудник")).getAllByRole("option")).toHaveLength(4);
-      expect(within(screen.getByLabelText("Кому выдать")).getAllByRole("option")).toHaveLength(4);
+      expect(within(screen.getByLabelText("Кому выдать")).getAllByRole("option")).toHaveLength(7);
     },
   );
 
@@ -993,6 +1002,85 @@ describe("редактирование разрешений", () => {
       );
     },
   );
+
+  it("выдаёт временное разрешение именованной группе при пустом фильтре", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    const recipients = screen.getByLabelText("Кому выдать");
+    const initial = readExport();
+    await events.selectOptions(screen.getByLabelText("К какому сервису"), "Почта");
+    const start = "2026-03-01T09:00";
+    const end = "2026-03-15T09:00";
+    fireEvent.change(screen.getByTestId("permission-starts-at"), { target: { value: start } });
+    fireEvent.change(screen.getByTestId("permission-expires-at"), { target: { value: end } });
+    await events.selectOptions(recipients, "Группа «Бухгалтерия»");
+    expect(readExport()).toEqual(initial);
+    await events.click(screen.getByTestId("permission-add"));
+    expect(screen.getByLabelText("Группа сотрудников для выдачи")).toHaveValue("");
+    expect(readExport().permissions).toEqual([
+      ...seedConfig.permissions,
+      {
+        id: expect.any(String),
+        issuanceId: expect.any(String),
+        subject: { type: "group", id: "accounting" },
+        serviceId: "mail",
+        startsAt: new Date(start).toISOString(),
+        expiresAt: new Date(end).toISOString(),
+      },
+    ]);
+    await pickAccess("Анна Белова", "Почта");
+    fireEvent.change(screen.getByTestId("evaluation-time"), {
+      target: { value: "2026-03-15T08:59" },
+    });
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+    const sources = within(screen.getByTestId("access-sources")).getAllByRole("listitem");
+    expect(sources).toHaveLength(1);
+    expect(sources[0]).toHaveTextContent("Группа «Бухгалтерия»");
+    fireEvent.change(screen.getByTestId("evaluation-time"), { target: { value: end } });
+    expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+  });
+
+  it("требует повторного выбора группы через фильтр и распознаёт дубликат прямой выдачи", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    const recipients = screen.getByLabelText("Кому выдать");
+    const service = screen.getByLabelText("К какому сервису");
+    const filter = screen.getByLabelText("Группа сотрудников для выдачи");
+    const grant = screen.getByTestId("permission-add");
+    const start = screen.getByTestId("permission-starts-at");
+    const end = screen.getByTestId("permission-expires-at");
+    await events.selectOptions(recipients, "Группа «Бухгалтерия»");
+    await events.selectOptions(service, "Почта");
+    fireEvent.change(start, { target: { value: "2026-03-01T09:00" } });
+    fireEvent.change(end, { target: { value: "2026-03-15T09:00" } });
+    await events.click(grant);
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение выдано");
+    const granted = readExport();
+
+    await events.selectOptions(filter, "Бухгалтерия");
+    expect(recipients).toHaveValue("");
+    expect(service).toHaveDisplayValue("Почта");
+    expect(start).toHaveValue("2026-03-01T09:00");
+    expect(end).toHaveValue("2026-03-15T09:00");
+    expect(grant).toBeDisabled();
+    await events.selectOptions(recipients, "Все сотрудники группы");
+    await events.click(grant);
+    expect(screen.getByTestId("permission-message")).toHaveTextContent("Это разрешение уже выдано");
+    expect(readExport()).toEqual(granted);
+
+    await events.selectOptions(filter, "Не выбрана");
+    expect(recipients).toHaveValue("");
+    await events.selectOptions(recipients, "Группа «Бухгалтерия»");
+    await events.selectOptions(filter, "Поддержка");
+    expect(recipients).toHaveValue("");
+    expect(service).toHaveDisplayValue("Почта");
+    expect(start).toHaveValue("2026-03-01T09:00");
+    expect(end).toHaveValue("2026-03-15T09:00");
+    expect(grant).toBeDisabled();
+    await events.selectOptions(filter, "Не выбрана");
+    expect(recipients).toHaveValue("");
+    expect(within(recipients).getByRole("option", { name: "Группа «Бухгалтерия»" })).toBeVisible();
+  });
 
   it("выдаёт одно групповое разрешение без прямых разрешений участникам и без дублей", async () => {
     const config = {
@@ -1446,6 +1534,45 @@ describe("импорт конфигурации", () => {
     expect(screen.getByLabelText("Сервис")).toHaveValue("");
     expect(screen.getByLabelText("К какому сервису")).toHaveValue("");
     expect(screen.getByTestId("permission-add")).toBeDisabled();
+  });
+
+  it("сохраняет именованную группу после подтверждения переименования и сбрасывает после удаления", async () => {
+    renderApp();
+    const events = userEvent.setup();
+    const recipients = screen.getByLabelText("Кому выдать");
+    const service = screen.getByLabelText("К какому сервису");
+    const filter = screen.getByLabelText("Группа сотрудников для выдачи");
+    const grant = screen.getByTestId("permission-add");
+    await events.selectOptions(recipients, "Группа «Бухгалтерия»");
+    await events.selectOptions(service, "Почта");
+    const renamed = {
+      ...seedConfig,
+      groups: seedConfig.groups.map((group) =>
+        group.id === "accounting" ? { ...group, name: "Финансы" } : group,
+      ),
+      users: seedConfig.users.map((user) => ({ ...user, groupIds: [] })),
+    };
+    await selectImportFile(exportConfig(renamed));
+    const confirm = await screen.findByTestId("import-confirm");
+    expect(recipients).toHaveDisplayValue("Группа «Бухгалтерия»");
+    await events.click(confirm);
+    expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+    expect(recipients).toHaveValue("group:accounting");
+    expect(recipients).toHaveDisplayValue("Группа «Финансы»");
+    expect(filter).toHaveValue("");
+    expect(service).toHaveDisplayValue("Почта");
+    expect(grant).toBeEnabled();
+
+    await upload(exportConfig({ ...renamed, groups: [], permissions: [] }));
+    expect(screen.getByTestId("import-status")).toHaveTextContent("Конфигурация заменена");
+    expect(recipients).toHaveValue("");
+    expect(service).toHaveDisplayValue("Почта");
+    expect(filter).toHaveValue("");
+    expect(grant).toBeDisabled();
+    await upload(exportConfig(seedConfig));
+    expect(within(recipients).getByRole("option", { name: "Группа «Бухгалтерия»" })).toBeVisible();
+    expect(recipients).toHaveValue("");
+    expect(grant).toBeDisabled();
   });
 
   it("сбрасывает удалённую группу-получателя и не восстанавливает её после следующего импорта", async () => {
