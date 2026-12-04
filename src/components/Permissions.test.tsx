@@ -1747,3 +1747,48 @@ describe("экспорт конфигурации", () => {
     );
   });
 });
+
+it("без crypto.randomUUID выдаёт разрешение и создаёт независимую выдачу после отзыва", async ({
+  onTestFinished,
+}) => {
+  vi.stubGlobal("crypto", { getRandomValues: crypto.getRandomValues.bind(crypto) });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  renderApp();
+  const events = userEvent.setup();
+  await pickAccess("anna", "mail");
+  fireEvent.change(screen.getByTestId("evaluation-time"), {
+    target: { value: "2026-03-06T12:00" },
+  });
+  await events.selectOptions(screen.getByTestId("permission-subject-select"), "user:anna");
+  await events.selectOptions(screen.getByTestId("permission-service-select"), "mail");
+  fireEvent.change(screen.getByTestId("permission-starts-at"), {
+    target: { value: "2026-03-01T09:00" },
+  });
+  fireEvent.change(screen.getByTestId("permission-expires-at"), {
+    target: { value: "2026-03-15T09:00" },
+  });
+  const grant = screen.getByTestId("permission-add");
+  const uuidV4 = /^new:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+
+  await events.click(grant);
+  expect(screen.getByTestId("permission-message")).toHaveTextContent("Разрешение выдано");
+  const first = readExport().permissions.at(-1)!;
+  expect(first.issuanceId).toMatch(uuidV4);
+  await events.click(screen.getByTestId(`permission-revoke-${first.id}`));
+  expect(screen.getByTestId("access-result")).toHaveTextContent("Доступа нет");
+  const revoked = readExport().permissions;
+  expect(revoked.at(-1)).toEqual({
+    ...first,
+    revokedAt: new Date("2026-03-06T12:00").toISOString(),
+  });
+
+  await events.click(grant);
+  const permissions = readExport().permissions;
+  expect(permissions.slice(0, -1)).toEqual(revoked);
+  const second = permissions.at(-1)!;
+  expect(second.issuanceId).toMatch(uuidV4);
+  expect(second.issuanceId).not.toBe(first.issuanceId);
+  expect(screen.getByTestId("access-result")).toHaveTextContent("Доступ есть");
+});

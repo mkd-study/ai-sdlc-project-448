@@ -5,6 +5,7 @@ import { explainAccess, permissionStatus } from "../domain/access";
 import type { AccessExplanationResult, PermissionStatus } from "../domain/access";
 import type { Config, Permission, PermissionPeriod, Subject } from "../domain/model";
 import { exportConfig } from "./config-file";
+import { newIssuanceId } from "./issuance-id";
 import { prepareImport } from "./import-preview";
 import type { ImportState } from "../domain/import-preview";
 import {
@@ -195,7 +196,7 @@ export const useSimulator = (): Simulator => {
         subject,
         serviceId,
         period,
-        `new:${crypto.randomUUID()}`,
+        newIssuanceId(),
       );
       if (result.status === "changed") replace(result.config);
       return result;
